@@ -425,6 +425,11 @@ class HackerOne(Source):
         _, body, _ = fetch("https://hackerone.com/graphql", data={"query": query, "variables": variables},
                            headers={"X-Csrf-Token": self.csrf or "", "Cookie": self.cookie or ""}, timeout=60)
         d = json.loads(body)
+        errors = d.get("errors") or []
+        if errors:
+            # H1 returns partial data with per-node timeout errors. Keep the usable nodes;
+            # listing() filters nulls and preserves previous programs for the gaps.
+            log(f"H1: {len(errors)} GraphQL errors (first: {str(errors[0].get('message'))[:120]})")
         if not d.get("data"):
             self.csrf = None  # a stale session is the usual cause: re-handshake next poll
             raise RuntimeError(f"graphql: {str(d.get('errors'))[:200]}")
@@ -432,7 +437,7 @@ class HackerOne(Source):
 
     def pages(self, offsets):
         def one(off):
-            return off, self.gql(self.TEAMS, {"after": _b64(off) if off else None})["teams"]
+            return off, (self.gql(self.TEAMS, {"after": _b64(off) if off else None}).get("teams") or {})
         with ThreadPoolExecutor(8) as ex:
             return dict(ex.map(one, offsets))
 
@@ -440,17 +445,24 @@ class HackerOne(Source):
         self.session()
         # Offset cursors (base64 of the offset): fire every page at once, sized by last poll's total.
         pages = self.pages(range(0, (book.get("total") or 0) + 100, 100))
-        first = pages[0]
-        total = first["total_count"]
-        if first["pageInfo"]["hasNextPage"] and first["pageInfo"]["endCursor"] != _b64(len(first["nodes"])):
-            raise RuntimeError(f"H1 cursor format changed ({first['pageInfo']['endCursor']!r})")
+        first = pages.get(0) or {}
+        total = int(first.get("total_count") or 0)
+        if total <= 0:
+            raise RuntimeError("H1 listing returned no teams")
+        page_info = first.get("pageInfo") or {}
+        first_nodes = first.get("nodes") or []
+        if page_info.get("hasNextPage") and page_info.get("endCursor") != _b64(len(first_nodes)):
+            raise RuntimeError(f"H1 cursor format changed ({page_info.get('endCursor')!r})")
         pages.update(self.pages([o for o in range(0, total, 100) if o not in pages]))
-        nodes = [n for off in sorted(pages) for n in pages[off]["nodes"]]
+        # GraphQL timeouts come back as null nodes; drop them before touching fields.
+        nodes = [n for off in sorted(pages) if pages[off]
+                 for n in (pages[off].get("nodes") or []) if n and n.get("handle")]
         book["total"] = total
 
         # Teams with >100 scopes only carry their first 100 inline. Refetch them in full when the
         # scope count moved, when the mirror says we're behind, or on rotation; else reuse last poll's.
-        big = sorted((n for n in nodes if n["structured_scopes"]["pageInfo"]["hasNextPage"]),
+        big = sorted((n for n in nodes
+                      if ((n.get("structured_scopes") or {}).get("pageInfo") or {}).get("hasNextPage")),
                      key=lambda n: n["handle"])
         forced = self.take_force()
         rot = book.get("big_rot", 0) % max(1, len(big))
@@ -459,7 +471,8 @@ class HackerOne(Source):
         refetch = []
         for n in big:
             o = prev.get(n["handle"])
-            if (o and o.get("assets") is not None and o.get("sig") == n["structured_scopes"]["total_count"]
+            ss = n.get("structured_scopes") or {}
+            if (o and o.get("assets") is not None and o.get("sig") == ss.get("total_count")
                     and n["handle"] not in pick):
                 n["reuse"], n["reuse_added"], n["reuse_aupd"] = o["assets"], o.get("added"), o.get("aupd")
             else:
@@ -469,18 +482,23 @@ class HackerOne(Source):
 
         out = {}
         for n in nodes:
-            ss = n["structured_scopes"]
+            ss = n.get("structured_scopes") or {}
+            ss_nodes = ss.get("nodes")
+            ss_page = ss.get("pageInfo") or {}
+            ss_total = ss.get("total_count") or 0
             assets, added, aupd = n.get("reuse"), n.get("reuse_added"), n.get("reuse_aupd")
-            # H1 sometimes returns timed-out blank scopes: treat the team's scope as unknown
-            if assets is None and all(s and s.get("asset_identifier") for s in ss["nodes"]) \
-                    and not ss["pageInfo"]["hasNextPage"]:
+            # H1 sometimes returns timed-out blank scopes: treat the team's scope as unknown.
+            # Only build an empty scope when the server actually says the team has zero assets.
+            if assets is None and ss_nodes is not None and not ss_page.get("hasNextPage") \
+                    and ss_total == len(ss_nodes) \
+                    and all(s and s.get("asset_identifier") for s in ss_nodes):
                 assets, added, aupd = {}, {}, {}
-                for s in ss["nodes"]:
+                for s in ss_nodes:
                     k = add_asset(assets, s["asset_identifier"], s["asset_type"], s["eligible_for_submission"],
                                   s["eligible_for_bounty"], s["max_severity"], added, s.get("created_at"))
                     if k and s.get("updated_at") and s["updated_at"] != s.get("created_at"):
                         aupd[k] = s["updated_at"]
-            state = {"disabled": "closed"}.get(n["submission_state"], n["submission_state"])
+            state = {"disabled": "closed"}.get(n.get("submission_state"), n.get("submission_state"))
             cur = n.get("currency") or "usd"
             lo, hi = n.get("minimum_bounty_table_value"), n.get("maximum_bounty_table_value")
             meta = {k: v for k, v in (("reports", n.get("resolved_report_count")),
@@ -491,12 +509,21 @@ class HackerOne(Source):
                     + [money(r[sv], cur) if r.get(sv) else "" for sv in SEVERITIES] + [r["id"]]
                     for i, r in enumerate(rows, 1)]
             out[n["handle"]] = program(n["name"], f"https://hackerone.com/{n['handle']}", state,
-                                       n["offers_bounties"], money(hi, cur) if hi else None, sig=ss["total_count"],
+                                       n["offers_bounties"], money(hi, cur) if hi else None, sig=ss_total,
                                        assets=assets, listed=n.get("launched_at") or n.get("started_accepting_at"),
                                        min_=money(lo, cur) if lo else None, meta=meta or None, added=added or None,
                                        aupd=aupd or None, rtab=rtab)
             if len(rows) <= 1:
                 out[n["handle"]]["tier"] = {}  # one table for everything: no per-asset tier
+        if len(out) < total:
+            # A partial GraphQL response must not look like N removed programs.
+            got, kept = len(out), 0
+            for k, p in prev.items():
+                if k not in out:
+                    out[k] = dict(p)
+                    kept += 1
+            if kept:
+                log(f"H1: partial listing {got}/{total}; preserved {kept} previous programs")
         self.fetch_tiers(out, prev, book)
         if len(out) < 0.9 * total:
             raise RuntimeError(f"partial listing: {len(out)}/{total}")
@@ -523,7 +550,9 @@ class HackerOne(Source):
             log(f"H1: tier fetch failed for {handle}: {e}")
             return None
         tiers = {}
-        for s in nodes:
+        for s in nodes or []:
+            if not s:
+                continue
             row = ((s.get("bounty_table_rows") or {}).get("nodes") or [None])[0]
             ident = str(s.get("asset_identifier") or "").strip()
             if row and ident:
@@ -536,10 +565,11 @@ class HackerOne(Source):
         try:
             while True:
                 ss = self.gql(self.SCOPES, {"handle": n["handle"], "after": after})["team"]["structured_scopes"]
-                nodes += ss["nodes"]
-                if not ss["pageInfo"]["hasNextPage"]:
+                nodes += [s for s in (ss.get("nodes") or []) if s]
+                page_info = ss.get("pageInfo") or {}
+                if not page_info.get("hasNextPage"):
                     break
-                after = ss["pageInfo"]["endCursor"]
+                after = page_info.get("endCursor")
         except Exception as e:
             log(f"H1: full scope fetch failed for {n['handle']}: {e}")
             return

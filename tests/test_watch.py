@@ -120,5 +120,31 @@ e = run(src, st)
 check(len(e) == 1 and "shrank" in e[0]["title"] and len(st["sources"]["fake"]["programs"]) == 4,
       f"sustained shrink accepted with one notice, vanished programs dropped ({[x['title'] for x in e]})")
 check(run(src, st) == [], "quiet after the rebase")
+
+# 11 H1 partial GraphQL responses: null nodes and null scopes must not crash, and the
+# missing programs stay in the state instead of looking like removals.
+h1 = w.HackerOne()
+h1.session = lambda: None
+teams = {
+    "total_count": 3,
+    "pageInfo": {"hasNextPage": False, "endCursor": None},
+    "nodes": [
+        {"handle": "valid", "name": "Valid", "offers_bounties": True, "submission_state": "open",
+         "structured_scopes": {"total_count": 1, "pageInfo": {"hasNextPage": False}, "nodes": [
+             {"asset_identifier": "valid.example.com", "asset_type": "url",
+              "eligible_for_submission": True, "eligible_for_bounty": True,
+              "max_severity": "high", "created_at": None, "updated_at": None}]}},
+        None,
+        {"handle": "timedout", "name": "Timedout", "offers_bounties": False, "submission_state": "open",
+         "structured_scopes": {"total_count": 5, "pageInfo": {"hasNextPage": False}, "nodes": None}},
+    ],
+}
+h1.pages = lambda offsets: {0: teams} if list(offsets) else {}
+h1.fetch_tiers = lambda *a, **k: None
+h1.all_scopes = lambda n: None
+prev = {"missing": {"name": "Missing", "url": "", "state": "open", "assets": {}}}
+out = h1.listing(prev, {"total": 3, "big_rot": 0, "tier_rot": 0})
+check(len(out) == 3 and "missing" in out and out["timedout"]["assets"] is None,
+      f"H1 partial data preserves missing programs and leaves timed-out scope unknown ({len(out)})")
 print("\nALL PASS" if not fails else f"\n{len(fails)} FAILED")
 sys.exit(1 if fails else 0)
