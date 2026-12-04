@@ -530,8 +530,10 @@ class HackerOne(Source):
             lo, hi = n.get("minimum_bounty_table_value"), n.get("maximum_bounty_table_value")
             meta = {k: v for k, v in (("reports", n.get("resolved_report_count")),
                                       ("resp", n.get("response_efficiency_percentage"))) if v}
-            rows = sorted(((n.get("bounty_table") or {}).get("bounty_table_rows") or {}).get("nodes") or [],
-                          key=lambda r: -(r.get("critical") or r.get("high") or r.get("medium") or r.get("low") or 0))
+            # GraphQL timeouts can leave null rows inside an otherwise valid bounty table.
+            rows = [r for r in ((n.get("bounty_table") or {}).get("bounty_table_rows") or {}).get("nodes") or []
+                    if r]
+            rows.sort(key=lambda r: -(r.get("critical") or r.get("high") or r.get("medium") or r.get("low") or 0))
             rtab = [[f"Tier {i}" if len(rows) > 1 else "All in-scope assets"]
                     + [money(r[sv], cur) if r.get(sv) else "" for sv in SEVERITIES] + [r.get("id")]
                     for i, r in enumerate(rows, 1)]

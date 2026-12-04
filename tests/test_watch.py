@@ -130,6 +130,8 @@ teams = {
     "pageInfo": {"hasNextPage": False, "endCursor": None},
     "nodes": [
         {"handle": "valid", "name": "Valid", "offers_bounties": True, "submission_state": "open",
+         "bounty_table": {"bounty_table_rows": {"nodes": [
+             None, {"id": "row-1", "critical": 1000, "high": 500, "medium": 100, "low": 50}]}},
          "structured_scopes": {"total_count": 1, "pageInfo": {"hasNextPage": False}, "nodes": [
              {"asset_identifier": "valid.example.com", "asset_type": "url",
               "eligible_for_submission": True, "eligible_for_bounty": True,
