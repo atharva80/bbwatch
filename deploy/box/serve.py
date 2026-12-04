@@ -54,6 +54,7 @@ def args_from(query):
             out[k] = v
     return out
 STALE = 30 * 60
+SOURCE_FAILS = 5  # same threshold as the watcher's FAIL_ALERT
 _gz = {}  # (path, mtime, size) -> gzipped bytes, so repeat loads don't recompress
 
 
@@ -111,11 +112,25 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.send(503, json.dumps({"ok": False, "error": str(e)}).encode(), "application/json")
             stuck = time.time() - status["outbox_since"] if status.get("outbox_since") else 0
-            failing = sorted(k for k, s in (status.get("sources") or {}).items() if s.get("error"))
+            sources = status.get("sources") or {}
+            failing = sorted(k for k, s in sources.items()
+                             if int(s.get("fails") or 0) >= SOURCE_FAILS)
+            stale_sources = []
+            for k, s in sources.items():
+                try:
+                    ok = s.get("ok_at")
+                    if ok:
+                        lag = time.time() - calendar.timegm(time.strptime(ok, "%Y-%m-%dT%H:%M:%SZ"))
+                        if lag >= STALE:
+                            stale_sources.append(k)
+                except (ValueError, TypeError, OverflowError):
+                    pass
             problems = ([f"state not saved for {int(age // 60)} min"] if age >= STALE else []) + \
-                       ([f"{status.get('outbox')} pushes stuck for {int(stuck // 60)} min"] if stuck >= STALE else [])
+                       ([f"{status.get('outbox')} pushes stuck for {int(stuck // 60)} min"] if stuck >= STALE else []) + \
+                       ([f"sources failing: {', '.join(failing)}"] if failing else []) + \
+                       ([f"sources stale: {', '.join(sorted(stale_sources))}"] if stale_sources else [])
             body = {"ok": not problems, "updated": updated, "age_s": int(age), "queued_pushes": status.get("outbox", 0),
-                    "failing_sources": failing, "problems": problems}
+                    "failing_sources": failing, "stale_sources": sorted(stale_sources), "problems": problems}
             return self.send(200 if not problems else 503, json.dumps(body).encode(), "application/json",
                              {"Cache-Control": "no-store"})
         m = DATA.fullmatch(path)

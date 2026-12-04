@@ -146,5 +146,30 @@ prev = {"missing": {"name": "Missing", "url": "", "state": "open", "assets": {}}
 out = h1.listing(prev, {"total": 3, "big_rot": 0, "tier_rot": 0})
 check(len(out) == 3 and "missing" in out and out["timedout"]["assets"] is None,
       f"H1 partial data preserves missing programs and leaves timed-out scope unknown ({len(out)})")
+
+# 12 one failed H1 page must not discard the other pages
+h1 = w.HackerOne()
+h1.session = lambda: None
+h1.limiter.wait = lambda: None
+page0 = {"total_count": 200, "pageInfo": {"hasNextPage": True, "endCursor": w._b64(100)}, "nodes": []}
+def fragile_gql(query, variables):
+    if variables.get("after"):
+        raise RuntimeError("page timeout")
+    return {"teams": page0}
+h1.gql = fragile_gql
+pages = h1.pages([0, 100])
+check(pages[0] == page0 and pages[100] is None,
+      f"H1 page failure is isolated to that page ({pages[0] is not None}, {pages[100]})")
+
+# 13 a partially-populated team node must not raise on missing optional fields
+h1 = w.HackerOne()
+h1.session = lambda: None
+h1.pages = lambda offsets: {0: {"total_count": 1, "pageInfo": {"hasNextPage": False},
+                                "nodes": [{"handle": "bare", "structured_scopes": None}]}} if list(offsets) else {}
+h1.take_force = lambda: set()
+h1.fetch_tiers = lambda *a, **k: None
+out = h1.listing({}, {"total": 1, "big_rot": 0, "tier_rot": 0})
+check(len(out) == 1 and out["bare"]["assets"] is None and out["bare"]["bounty"] is False,
+      f"H1 partial team fields degrade to defaults ({len(out)})")
 print("\nALL PASS" if not fails else f"\n{len(fails)} FAILED")
 sys.exit(1 if fails else 0)

@@ -96,6 +96,8 @@ SYNC_EVERY = 600      # seconds between state syncs when nothing happened
 SYNC_ON_CHANGE = 120  # ...and at most this often when something changed but nothing was pushed
 SHORT_ACCEPT = 1200   # a listing that stays <80% of last time this long is real, not a hiccup
 DEDUP_FOR = 12 * 3600
+H1_RPS = float(os.environ.get("H1_RPS", "4"))        # H1's documented cap is 5/s; leave headroom
+H1_WORKERS = int(os.environ.get("H1_WORKERS", "4"))
 
 STOP = threading.Event()
 
@@ -369,6 +371,23 @@ def _b64(n):
     return base64.b64encode(str(n).encode()).decode().rstrip("=")
 
 
+class HostLimiter:
+    """Serialize request starts for one host: H1's limit is 5 req/s, and its pages run in parallel."""
+
+    def __init__(self, rps):
+        self.interval = 1.0 / max(0.1, float(rps))
+        self.lock = threading.Lock()
+        self.next = 0.0
+
+    def wait(self):
+        with self.lock:
+            now = time.time()
+            delay = max(0.0, self.next - now)
+            self.next = max(now, self.next) + self.interval
+        if delay:
+            time.sleep(delay)
+
+
 class HackerOne(Source):
     name, label = "h1", "H1"
     FIELDS = "asset_identifier asset_type eligible_for_submission eligible_for_bounty max_severity created_at updated_at"
@@ -410,10 +429,12 @@ class HackerOne(Source):
         super().__init__()
         self.csrf = self.cookie = None
         self.csrf_at = 0
+        self.limiter = HostLimiter(H1_RPS)
 
     def session(self):
         if self.csrf and time.time() - self.csrf_at < 1800:
             return
+        self.limiter.wait()
         _, body, h = fetch("https://hackerone.com/directory/programs", headers={"Accept": "text/html"})
         m = re.search(r'name="csrf-token"\s+content="([^"]+)"', body)
         if not m:
@@ -422,6 +443,7 @@ class HackerOne(Source):
         self.cookie = "; ".join(c.split(";", 1)[0] for c in (h.get_all("Set-Cookie") or []))
 
     def gql(self, query, variables):
+        self.limiter.wait()
         _, body, _ = fetch("https://hackerone.com/graphql", data={"query": query, "variables": variables},
                            headers={"X-Csrf-Token": self.csrf or "", "Cookie": self.cookie or ""}, timeout=60)
         d = json.loads(body)
@@ -437,8 +459,13 @@ class HackerOne(Source):
 
     def pages(self, offsets):
         def one(off):
-            return off, (self.gql(self.TEAMS, {"after": _b64(off) if off else None}).get("teams") or {})
-        with ThreadPoolExecutor(8) as ex:
+            try:
+                return off, (self.gql(self.TEAMS, {"after": _b64(off) if off else None}).get("teams") or {})
+            except Exception as e:
+                # One timed-out page must not throw away every other page's usable programs.
+                log(f"H1: page at offset {off} failed: {type(e).__name__}: {str(e)[:120]}")
+                return off, None
+        with ThreadPoolExecutor(H1_WORKERS) as ex:
             return dict(ex.map(one, offsets))
 
     def listing(self, prev, book):
@@ -506,10 +533,12 @@ class HackerOne(Source):
             rows = sorted(((n.get("bounty_table") or {}).get("bounty_table_rows") or {}).get("nodes") or [],
                           key=lambda r: -(r.get("critical") or r.get("high") or r.get("medium") or r.get("low") or 0))
             rtab = [[f"Tier {i}" if len(rows) > 1 else "All in-scope assets"]
-                    + [money(r[sv], cur) if r.get(sv) else "" for sv in SEVERITIES] + [r["id"]]
+                    + [money(r[sv], cur) if r.get(sv) else "" for sv in SEVERITIES] + [r.get("id")]
                     for i, r in enumerate(rows, 1)]
-            out[n["handle"]] = program(n["name"], f"https://hackerone.com/{n['handle']}", state,
-                                       n["offers_bounties"], money(hi, cur) if hi else None, sig=ss_total,
+            out[n["handle"]] = program(n.get("name") or n["handle"],
+                                       f"https://hackerone.com/{n['handle']}", state,
+                                       bool(n.get("offers_bounties")),
+                                       money(hi, cur) if hi else None, sig=ss_total,
                                        assets=assets, listed=n.get("launched_at") or n.get("started_accepting_at"),
                                        min_=money(lo, cur) if lo else None, meta=meta or None, added=added or None,
                                        aupd=aupd or None, rtab=rtab)
@@ -1539,7 +1568,10 @@ def worker(src, slot, results, loop, every):
         ack.wait()
         if not loop:
             return
-        STOP.wait(max(1.0, every - (time.time() - t)))
+        # A source that keeps failing should back off, not hammer the endpoint every interval.
+        fails = int((slot.get("book") or {}).get("fails") or 0)
+        backoff = min(8, 2 ** min(fails, 3))
+        STOP.wait(max(1.0, every * backoff - (time.time() - t)))
 
 
 # ---------- delivery ----------
