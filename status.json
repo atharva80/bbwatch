@@ -1,0 +1,103 @@
+{
+  "updated": "2026-12-05T11:45:59Z",
+  "sources": {
+    "bugbase": {
+      "programs": 26,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471132
+    },
+    "bugcrowd": {
+      "programs": 296,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471129
+    },
+    "bugrap": {
+      "programs": 51,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471133
+    },
+    "cantina": {
+      "programs": 223,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471123
+    },
+    "code4rena": {
+      "programs": 475,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471131
+    },
+    "codehawks": {
+      "programs": 104,
+      "fails": 10108,
+      "error": "HTTPError: HTTP Error 429: Too Many Requests",
+      "ok_at": 1794823297
+    },
+    "h1": {
+      "programs": 752,
+      "fails": 12590,
+      "error": "TypeError: 'NoneType' object is not subscriptable",
+      "ok_at": 1794915167
+    },
+    "hackenproof": {
+      "programs": 439,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471123
+    },
+    "huntr": {
+      "programs": 5,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471059
+    },
+    "immunefi": {
+      "programs": 234,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471152
+    },
+    "intigriti": {
+      "programs": 200,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471133
+    },
+    "issuehunt": {
+      "programs": 26,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471132
+    },
+    "mirror": {
+      "programs": 0,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471071
+    },
+    "sherlock": {
+      "programs": 342,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471124
+    },
+    "standoff": {
+      "programs": 234,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471064
+    },
+    "ywh": {
+      "programs": 50,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1796471116
+    }
+  },
+  "outbox": 0,
+  "outbox_since": null
+}
