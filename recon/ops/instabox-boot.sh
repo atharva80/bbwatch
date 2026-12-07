@@ -8,11 +8,20 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
-QUEUE="${MASRECON_QUEUE:?set MASRECON_QUEUE}"
+# Not for the laptop: step 1 below kills every `massrecon worker`, which
+# would take down the laptop's systemd worker.
+if systemctl --user is-active -q massrecon-worker.service 2>/dev/null \
+   || systemctl --user is-active -q massrecon-coord.service 2>/dev/null; then
+  echo "massrecon-worker/coord services run here: this is the laptop, not an" \
+       "Instabox. Nothing to do (the laptop worker already runs)." >&2
+  exit 1
+fi
+
+QUEUE="${MASRECON_QUEUE:?set MASRECON_QUEUE (e.g. set -a; . ~/.config/massrecon/queue.env; set +a)}"
 TOKEN="${MASRECON_QUEUE_TOKEN:?set MASRECON_QUEUE_TOKEN}"
 WORKER="${MASRECON_WORKER_ID:-instabox}"
-# every kind except export (ARCHITECTURE.md §3.2)
-SCOPE="${MASRECON_WORKER_KINDS:-enum,dns,probe,crawl,passive,check,lead,validate}"
+# every queue kind except export (laptop) and lead (runs in the coordinator)
+SCOPE="${MASRECON_WORKER_KINDS:-enum,dns,probe,crawl,passive,check,validate}"
 RATE="${MASRECON_RATE:-150}"
 # One id per service start (not per kernel boot): a restarted session must
 # requeue the previous session's leases immediately.
