@@ -236,6 +236,22 @@ body.locked{overflow:hidden}
 .srow .cp{border:0;background:none;cursor:pointer;color:var(--faint);padding:0 2px;font-size:13px;opacity:.55;flex:none;margin-top:1px}
 .srow:hover .cp{opacity:1} .srow .cp:hover{color:var(--accent)}
 @media (max-width:640px){.brand small{display:none} .live span{display:none} .count{margin-left:0;width:100%}}
+/* ---------- recon (private data, view token) ---------- */
+.rgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;margin:4px 0 14px}
+.rcard{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow);min-width:0}
+.rcard h3{margin:0 0 8px;font-size:12px;font-weight:650;color:var(--faint);text-transform:uppercase;letter-spacing:.04em}
+.rcard .kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:13px}
+.rcard .kv span{color:var(--dim)} .rcard .kv b{font-weight:550;text-align:right;overflow-wrap:anywhere}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;vertical-align:1px;background:var(--faint)}
+.dot.ok{background:var(--good)} .dot.warn{background:var(--warn)} .dot.bad{background:var(--bad)}
+.rbar{height:6px;border-radius:4px;background:var(--panel-2);overflow:hidden;margin-top:3px;min-width:60px}
+.rbar i{display:block;height:100%;background:var(--accent)}
+.lt{display:inline-block;font-size:11px;padding:1px 6px;border-radius:5px;margin:1px 2px 1px 0;background:var(--accent-weak);color:var(--text);white-space:nowrap}
+.lt.hot{background:rgba(192,58,51,.14)}
+.rsec{margin-top:18px} .rsec h4{font-size:12.5px;margin:0 0 8px;color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
+.rform{display:grid;gap:8px;max-width:560px} .rform input{padding:8px 10px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);color:var(--text);font:inherit}
+.rform button{justify-self:start}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
 </style>
 </head>
 <body>
@@ -538,7 +554,7 @@ function renderStats(){
     save(); go(v, true);
   });
 }
-const VIEWS = [["programs", "Programs"], ["targets", "Latest targets"], ["activity", "Activity"], ["contests", "Contests"], ["sources", "Sources"]];
+const VIEWS = [["programs", "Programs"], ["targets", "Latest targets"], ["activity", "Activity"], ["contests", "Contests"], ["sources", "Sources"], ["recon", "Recon"]];
 function renderTabs(cur){
   const n = {
     programs: PROG.filter(r => r.b && LIVE_STATES.has(r.s) && !r.c).length,
@@ -1074,7 +1090,7 @@ function fromHash(){
   PENDING_OPEN = new URLSearchParams(qs || "").get("open");
   return v;
 }
-const RENDER = {programs: viewPrograms, targets: viewTargets, activity: viewActivity, contests: viewContests, sources: viewSources};
+const RENDER = {programs: viewPrograms, targets: viewTargets, activity: viewActivity, contests: viewContests, sources: viewSources, recon: viewRecon};
 let current = "programs";
 function go(view, push){
   current = RENDER[view] ? view : "programs";
@@ -1096,6 +1112,191 @@ addEventListener("keydown", e => {
     const s = $("#view input[type=search]"); if (s) { e.preventDefault(); s.focus(); s.select(); }
   }
 });
+
+/* ---------- Recon: private data from the massrecon queue ----------
+   The page is public; the data is not. The queue serves recon/* and /stats
+   only with a read-only view token, which lives in this browser's
+   localStorage (set below), never in the repository. */
+const RC = {base: localStorage.getItem("recon.base") || "", tok: localStorage.getItem("recon.tok") || "",
+  sum: null, stats: null, infra: null, at: 0, err: "", files: new Map(), st: {q: "", plat: [], sort: "rank", shown: 100}};
+(function reconSetupFromHash(){
+  // one-time setup link: #recon?setup=<base64 {"base","token"}> (stored, then stripped from the URL)
+  const m = location.hash.match(/[?&]setup=([^&]+)/);
+  if (!m) return;
+  try { const c = JSON.parse(atob(decodeURIComponent(m[1])));
+    if (c.base && c.token) { localStorage.setItem("recon.base", c.base.replace(/\/+$/, "")); localStorage.setItem("recon.tok", c.token);
+      RC.base = c.base.replace(/\/+$/, ""); RC.tok = c.token; } } catch (e) {}
+  history.replaceState(null, "", "#recon");
+})();
+const isoT = s => s ? Date.parse(s) / 1000 : 0;
+const num = n => (n || 0).toLocaleString();
+const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
+async function rget(path){
+  const r = await fetch(RC.base + path, {headers: {Authorization: "Bearer " + RC.tok}, cache: "no-store"});
+  if (r.status === 401) throw new Error("the queue rejected the view token");
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  return r.json();
+}
+async function reconLoad(force){
+  if (!RC.base || !RC.tok) return false;
+  if (!force && RC.sum && Date.now() - RC.at < 60000) return true;
+  try {
+    const [sum, stats, infra] = await Promise.all([rget("/recon/summary.json"), rget("/stats"), rget("/recon/infra.json")]);
+    Object.assign(RC, {sum, stats, infra, at: Date.now(), err: ""});
+    return true;
+  } catch (e) { RC.err = String(e.message || e); return false; }
+}
+function reconForm(msg){
+  return `<div class="toolbar"></div><div class="rcard"><h3>Connect recon data</h3>
+  <p class="sub" style="margin:0 0 10px">Recon results are private. Paste the queue URL and the <b>read-only view token</b>
+  (<span class="mono">MASRECON_VIEW_TOKEN</span> in the laptop's <span class="mono">~/.config/massrecon/queue.env</span>).
+  They stay in this browser only.</p>${msg ? `<p class="bad" style="margin:0 0 8px">${esc(msg)}</p>` : ""}
+  <div class="rform"><input id="rc-base" placeholder="https://…workers.dev" value="${esc(RC.base)}" autocomplete="off">
+  <input id="rc-tok" type="password" placeholder="view token" value="" autocomplete="off">
+  <button class="chip" id="rc-save" aria-pressed="true">Connect</button></div></div>`;
+}
+function wireForm(){
+  const b = $("#rc-save"); if (!b) return;
+  b.onclick = async () => {
+    RC.base = $("#rc-base").value.trim().replace(/\/+$/, ""); RC.tok = $("#rc-tok").value.trim();
+    localStorage.setItem("recon.base", RC.base); localStorage.setItem("recon.tok", RC.tok);
+    RC.sum = null; viewRecon();
+  };
+}
+function svcDot(s){ const st = s && s.state; return `<i class="dot ${st === "active" ? "ok" : st === "activating" ? "warn" : "bad"}"></i>`; }
+function workerGroup(w){ return /^gha-/.test(w) ? "GitHub Actions" : /^lambda/.test(w) ? "AWS Lambda" : /^instabox/.test(w) ? "Instabox" : /^laptop/.test(w) ? "Laptop" : "Other"; }
+function infraCards(){
+  const inf = RC.infra || {}, st = RC.stats || {}, gen = isoT(inf.generated);
+  const laptopUp = gen && now - gen < 1200;
+  const svc = inf.services || {}, co = inf.coordinator || {}, bk = inf.backup || {};
+  const units = st.units || {}, kinds = Object.keys(units).sort();
+  const tot = k => kinds.reduce((a, x) => a + ((units[x] || {})[k] || 0), 0);
+  const ws = (st.workers || []).slice().sort((a, b) => (b.last_seen || 0) - (a.last_seen || 0));
+  // Lambdas register and go offline on every run: "active" = seen in the last 35 min
+  const online = ws.filter(w => now - (w.last_seen || 0) < 2100);
+  const groups = countBy(online, w => workerGroup(w.worker));
+  return `<div class="rgrid">
+  <div class="rcard"><h3>Laptop (coordinator + DB)</h3><div class="kv">
+    <span>Status</span><b><i class="dot ${laptopUp ? "ok" : "bad"}"></i>${laptopUp ? "online" : "offline"} · ${gen ? ago(gen) : "never"}</b>
+    ${Object.entries(svc).map(([k, s]) => `<span>${esc(k.replace("massrecon-", ""))}</span><b>${svcDot(s)}${esc(s.state || "?")}</b>`).join("")}
+    <span>DB</span><b>${inf.db ? (inf.db.bytes / 1048576).toFixed(0) + " MB" : "—"}</b>
+    <span>Fed today</span><b>${num(co.enqueued_today)} units</b>
+    <span>Last feed</span><b>${co.feed ? ago(isoT(co.feed.at)) : "—"}</b>
+    <span>Last merge</span><b>${co.merge ? `${ago(isoT(co.merge.at))} · ${num(co.merge.merged)} results` : "—"}</b>
+    <span>Last backup</span><b>${bk.last_ok ? ago(isoT(bk.last_ok)) : "none yet"}</b>
+  </div></div>
+  <div class="rcard"><h3>Queue (Cloudflare)</h3><div class="kv">
+    <span>Pending</span><b>${num((st.active || {}).pending)}</b><span>Running</span><b>${num((st.active || {}).leased)}</b>
+    <span>Done (2 d)</span><b>${num(tot("done"))}</b><span>Failed</span><b>${num(tot("failed"))}</b>
+    <span>Cancelled</span><b>${num(tot("cancelled"))}</b>
+    <span>Scope</span><b>${num(st.scope_programs)} programs</b>
+    <span>Snapshot</span><b>${st.cached_at ? ago(st.cached_at) : "—"}</b>
+  </div></div>
+  <div class="rcard"><h3>Workers active · ${online.length}</h3><div class="kv">
+    ${["GitHub Actions", "AWS Lambda", "Instabox", "Laptop"].map(g => `<span>${g}</span><b><i class="dot ${groups[g] ? "ok" : "bad"}"></i>${groups[g] || 0}</b>`).join("")}
+    <span>Results merged</span><b>${num(st.results)}</b>
+  </div></div></div>
+  <div class="tablewrap" style="margin-bottom:14px"><table><thead><tr><th>Kind</th><th class="num">Pending</th><th class="num">Running</th><th class="num">Done</th><th class="num">Failed</th><th class="num">Cancelled</th></tr></thead><tbody>
+  ${kinds.map(k => { const u = units[k]; return `<tr><td>${esc(k)}</td><td class="num">${num(u.pending)}</td><td class="num">${num(u.leased)}</td><td class="num">${num(u.done)}</td><td class="num">${num(u.failed)}</td><td class="num">${num(u.cancelled)}</td></tr>`; }).join("")}
+  </tbody></table></div>
+  <details class="rcard" style="margin-bottom:14px"><summary style="cursor:pointer">All workers (${ws.length})</summary>
+  <div class="tablewrap" style="margin-top:8px"><table><thead><tr><th>Worker</th><th>Type</th><th>Status</th><th>Seen</th><th class="num">Claimed</th><th class="num">Done</th><th class="num">Failed</th><th>Kinds</th></tr></thead><tbody>
+  ${ws.map(w => `<tr><td class="mono">${esc(w.worker)}</td><td>${workerGroup(w.worker)}</td><td><i class="dot ${w.status === "online" ? "ok" : ""}"></i>${esc(w.status)}</td><td class="nw">${ago(w.last_seen)}</td><td class="num">${num(w.claimed)}</td><td class="num">${num(w.completed)}</td><td class="num">${num(w.failed)}</td><td class="sub">${esc(w.kinds || "")}</td></tr>`).join("")}
+  </tbody></table></div></details>`;
+}
+const HOT = new Set(["xss", "redirect", "ssrf", "lfi", "idor", "upload"]);
+function leadBadges(l){ return Object.entries(l || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span class="lt${HOT.has(k) ? " hot" : ""}">${esc(k)} ${n}</span>`).join(""); }
+function reconRows(){
+  const s = RC.st, ws = words(s.q), plats = new Set(s.plat);
+  let rows = (RC.sum.programs || []).filter(p => (!plats.size || plats.has(p.platform)) &&
+    (!ws.length || hit((p.id + " " + p.name).toLowerCase(), ws)));
+  const key = {rank: p => -p.rank * 1e7 - p.live, live: p => -p.live, subdomains: p => -p.subdomains, urls: p => -p.urls,
+    leads: p => -Object.values(p.leads || {}).reduce((a, b) => a + b, 0), fresh: p => -isoT(p.last.probe), stale: p => isoT(p.last.probe) || 0};
+  const f = key[s.sort] || key.rank;
+  return rows.sort((a, b) => f(a) - f(b));
+}
+function viewRecon(){
+  const v = $("#view");
+  if (!RC.base || !RC.tok) { v.innerHTML = reconForm(""); wireForm(); return; }
+  if (!RC.sum) v.innerHTML = `<div class="toolbar"></div><div class="grid">${'<div class="skel"></div>'.repeat(3)}</div>`;
+  reconLoad(false).then(ok => {
+    if (current !== "recon") return;
+    if (!ok && !RC.sum) { v.innerHTML = reconForm(RC.err || "No recon data published yet."); wireForm(); return; }
+    const S = RC.sum, T = S.totals || {}, s = RC.st, rows = reconRows();
+    const platCounts = countBy(S.programs || [], p => p.platform);
+    v.innerHTML = `<div class="toolbar"><div class="row"><span class="count" style="margin-left:0">
+      Recon of ${num(T.programs)} bounty programs on HackerOne, YesWeHack, Intigriti and Bugcrowd · data ${ago(isoT(S.generated))}
+      ${RC.err ? ` · <span class="bad">${esc(RC.err)}</span>` : ""} · <a href="#" id="rc-forget">disconnect</a></span></div></div>
+    ${infraCards()}
+    <div class="stats" style="margin:0 0 12px">${[["Subdomains", T.subdomains, `${pct(T.resolved, T.resolved + T.unresolved)}% resolve · ${num(T.dns_pending)} unchecked`],
+      ["Live hosts", T.live, `${num(T.programs_with_live)} programs with live hosts`], ["Probed", T.probed, `${pct(T.probed, T.subdomains)}% of subdomains`],
+      ["URLs", T.urls, `${num(T.crawled)} hosts crawled`], ["Leads", T.leads, `${num(T.validated)} validated`]]
+      .map(([l, n, e]) => `<div class="stat"><b>${num(n)}</b><span>${l}</span><em>${e}</em></div>`).join("")}</div>
+    <div class="toolbar"><div class="row">${searchBox("rc-q", s.q, "Search programs")}
+      <select id="rc-sort">${[["rank", "Recon order"], ["live", "Most live hosts"], ["subdomains", "Most subdomains"], ["urls", "Most URLs"],
+        ["leads", "Most leads"], ["fresh", "Recently probed"], ["stale", "Least recently probed"]].map(([k, l]) => `<option value="${k}"${s.sort === k ? " selected" : ""}>${l}</option>`).join("")}</select>
+      <span class="count">${num(rows.length)} programs</span></div>
+      ${chipRow("rc-plat", Object.keys(platCounts).sort(), s.plat, platCounts, k => platChip(k))}</div>
+    <div class="tablewrap"><table><thead><tr><th>Program</th><th class="num">Scope</th><th class="num">Subdomains</th><th>Resolve</th>
+      <th class="num">Live</th><th class="num">URLs</th><th>Leads</th><th>Probed</th><th>DNS</th><th>Enum</th></tr></thead><tbody>
+    ${rows.slice(0, s.shown).map(p => `<tr><td>${platChip(p.platform)} ${BY_ID.has(p.id) ? `<button class="namebtn" data-open="${esc(p.id)}">${esc(p.name)}</button>` : esc(p.name)}</td>
+      <td class="num sub">${num(p.scope.hosts)}h · ${num(p.scope.wildcards)}w</td><td class="num">${num(p.subdomains)}</td>
+      <td><div class="rbar" title="${p.resolved} resolve / ${p.unresolved} don't / ${p.dns_pending} unchecked"><i style="width:${pct(p.resolved, p.subdomains)}%"></i></div></td>
+      <td class="num"><b>${num(p.live)}</b></td><td class="num">${num(p.urls)}</td><td>${leadBadges(p.leads)}</td>
+      <td class="nw sub">${p.last.probe ? ago(isoT(p.last.probe)) : "—"}</td><td class="nw sub">${p.last.dns ? ago(isoT(p.last.dns)) : "—"}</td>
+      <td class="nw sub">${p.last.enum ? ago(isoT(p.last.enum)) : "—"}</td></tr>`).join("")}
+    </tbody></table></div>${rows.length > s.shown ? `<button class="showmore" id="rc-more">Show 100 more · ${num(rows.length - s.shown)} left</button>` : ""}`;
+    $("#rc-q").oninput = e => { s.q = e.target.value; s.shown = 100; viewRecon(); setTimeout(() => { const i = $("#rc-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); };
+    $("#rc-sort").onchange = e => { s.sort = e.target.value; viewRecon(); };
+    wireChips(v, "rc-plat", s, "plat", viewRecon);
+    const more = $("#rc-more"); if (more) more.onclick = () => { s.shown += 100; viewRecon(); };
+    $("#rc-forget").onclick = e => { e.preventDefault(); localStorage.removeItem("recon.tok"); RC.tok = ""; RC.sum = null; viewRecon(); };
+    v.querySelectorAll("[data-open]").forEach(b => b.onclick = () => openPanel(b.dataset.open));
+  });
+}
+async function reconProgram(id){
+  if (!RC.base || !RC.tok) return null;
+  if (!(await reconLoad(false)) && !RC.sum) return null;
+  const row = (RC.sum.programs || []).find(p => p.id === id);
+  if (!row) return {none: true};
+  if (!RC.files.has(row.file)) RC.files.set(row.file, rget("/recon/" + row.file).catch(() => null));
+  return RC.files.get(row.file);
+}
+function reconSection(p){
+  if (!p) return "";
+  if (p.none) return `<div class="rsec" id="d-recon"><h4>Recon</h4><p class="sub">Not recon'd: only bounty programs on HackerOne, YesWeHack, Intigriti and Bugcrowd are.</p></div>`;
+  const L = p.last || {}, st = p.status || {};
+  return `<div class="rsec" id="d-recon" style="margin-top:4px;padding-bottom:14px;border-bottom:1px solid var(--line)"><h4>Recon · updated ${ago(isoT(p.generated))}</h4>
+  <div class="rgrid"><div class="rcard"><h3>Coverage</h3><div class="kv">
+    <span>Subdomains</span><b>${num(p.subdomains)}</b><span>Resolve</span><b>${num(p.resolved)} (${num(p.unresolved)} don't, ${num(p.dns_pending)} unchecked)</b>
+    <span>Probed</span><b>${num(p.probed)}</b><span>Live</span><b>${num(p.live)}</b><span>URLs</span><b>${num(p.urls)}</b>
+    <span>HTTP</span><b>${Object.entries(st).map(([k, n]) => `${k} ${num(n)}`).join(" · ") || "—"}</b></div></div>
+  <div class="rcard"><h3>Freshness</h3><div class="kv">${["enum", "dns", "probe", "crawl", "passive"].map(k => `<span>${k}</span><b>${L[k] ? ago(isoT(L[k])) : "never"}</b>`).join("")}</div></div>
+  <div class="rcard"><h3>Stack</h3><div>${Object.entries(p.tech || {}).map(([k, n]) => `<span class="lt">${esc(k)} ${n}</span>`).join("") || "—"}</div>
+    ${Object.keys(p.waf || {}).length ? `<div style="margin-top:6px" class="sub">WAF: ${Object.entries(p.waf).map(([k, n]) => `${esc(k)} ${n}`).join(", ")}</div>` : ""}</div></div>
+  ${(p.lead_list || []).length ? `<h4 style="margin-top:12px">Leads · ${leadBadges(p.leads)}</h4><div class="tablewrap"><table style="table-layout:fixed"><thead><tr><th style="width:92px">Type</th><th>URL · param</th><th style="width:84px">Seen</th></tr></thead><tbody>
+    ${p.lead_list.slice(0, 100).map(l => `<tr><td><span class="lt${HOT.has(l.type) ? " hot" : ""}">${esc(l.type)}</span>${l.validated ? ' <b class="ok">✓</b>' : ""}</td>
+    <td class="mono" style="overflow-wrap:anywhere">${esc(l.url || l.host)}${l.k && !(l.url || "").includes(l.k) ? `<div class="sub">${esc(l.k)}</div>` : l.k ? `<div class="sub">param: ${esc(l.k)}</div>` : ""}</td><td class="nw sub">${ago(isoT(l.first_seen))}</td></tr>`).join("")}</tbody></table></div>` : ""}
+  ${(p.hosts || []).length ? `<h4 style="margin-top:12px">Live hosts · top ${p.hosts.length} of ${num(p.live)}</h4><div class="tablewrap"><table><thead><tr><th>Host</th><th class="num">Status</th><th>Title</th><th>Tech</th><th class="num">URLs</th></tr></thead><tbody>
+    ${p.hosts.map(h => `<tr><td class="mono">${safeUrl(h.url) ? `<a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc(h.host)}</a>` : esc(h.host)}</td><td class="num">${h.status || ""}</td>
+    <td class="sub" style="max-width:260px;overflow-wrap:anywhere">${esc(h.title)}</td><td class="sub">${esc(h.tech || "")}</td><td class="num">${num(h.urls)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+  ${(p.wildcards || []).length ? `<h4 style="margin-top:12px">Wildcards · ${p.wildcards.length}</h4><div class="tablewrap"><table><thead><tr><th>Pattern</th><th>Last enum</th><th class="num">Found</th></tr></thead><tbody>
+    ${p.wildcards.map(w => `<tr><td class="mono">${esc(w.pattern)}</td><td class="sub">${w.last_enum ? ago(isoT(w.last_enum)) : "never"}</td><td class="num">${num(w.found)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+  </div>`;
+}
+// the drawer: append recon below bbwatch's own scope view (re-applied whenever it re-renders)
+const _panelBody = panelBody;
+panelBody = function(r){
+  _panelBody(r);
+  if (!RC.base || !RC.tok) return;
+  const id = r.id;
+  reconProgram(id).then(p => {
+    if (PANEL.id !== id || !p) return;
+    const old = $("#d-recon"); if (old) old.remove();
+    $("#dbody").insertAdjacentHTML("afterbegin", reconSection(p));
+  });
+};
 
 (async function boot(){
   const v0 = fromHash();
