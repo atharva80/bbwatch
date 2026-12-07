@@ -35,6 +35,12 @@ jobs:
   worker:
     if: ${{ vars.QUEUE_URL != '' }}
     runs-on: ubuntu-latest
+    # 5 parallel shards (public repo: 20 concurrent jobs free), each its own
+    # worker session; units never overlap, so per-host limits still hold
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
     timeout-minutes: 355          # GitHub hard cap is 360
     defaults:
       run:
@@ -45,12 +51,13 @@ jobs:
       WINDOW_MIN: ${{ inputs.minutes || '320' }}
       MASRECON_QUEUE: ${{ vars.QUEUE_URL }}
       MASRECON_QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
-      WORKER_ID: gha-${{ github.run_id }}
-      BOOT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      WORKER_ID: gha-${{ github.run_id }}-${{ matrix.shard }}
+      BOOT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Queue successor
+        if: matrix.shard == 1
         run: bash ops/ensure-recon.sh "$GITHUB_RUN_ID"
 
       - uses: actions/setup-python@v5
@@ -75,8 +82,8 @@ jobs:
         run: |
           mins=$(( WINDOW_MIN > 320 ? 320 : WINDOW_MIN ))
           ./massrecon worker --queue "$MASRECON_QUEUE" \
-            --kinds probe,check,dns,passive --max-units 200 \
-            --deadline $(( mins * 60 )) --concurrency 8 --rate 100 \
+            --kinds probe,check,dns,passive --max-units 0 \
+            --deadline $(( mins * 60 )) --concurrency 10 --rate 150 \
             --worker-id "$WORKER_ID" --boot-id "$BOOT_ID" \
             --scope-dir state/bbwatch --summary state/worker-summary.json
 
@@ -88,11 +95,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: recon-summary-${{ github.run_id }}
+          name: recon-summary-${{ github.run_id }}-${{ matrix.shard }}
           path: recon/state/worker-summary.json
           if-no-files-found: ignore
           retention-days: 7
 
       - name: Make sure a successor is still queued
-        if: always()
+        if: always() && matrix.shard == 1
         run: bash ops/ensure-recon.sh "$GITHUB_RUN_ID"

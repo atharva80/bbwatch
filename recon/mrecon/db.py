@@ -279,6 +279,15 @@ class Store:
             self.db.execute("ALTER TABLE programs ADD COLUMN status TEXT")
         if "first_seen" not in cols:
             self.db.execute("ALTER TABLE programs ADD COLUMN first_seen TEXT")
+        if "active_at" not in cols:
+            # last program activity per bbwatch (platform update, scope change,
+            # listing): drives recon priority. Several services open the DB at
+            # once: another may have added it first.
+            try:
+                self.db.execute("ALTER TABLE programs ADD COLUMN active_at TEXT")
+            except sqlite3.OperationalError as exc:
+                if "duplicate column" not in str(exc):
+                    raise
         acols = {r[1] for r in self.q("PRAGMA table_info(assets)")}
         if "out_of_scope" not in acols:
             # removed from the program (scope delta) or listed as an

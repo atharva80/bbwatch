@@ -70,7 +70,7 @@ def _stage(store, name, fn, out, **kwargs):
 
 def cycle(store, budgets=None, artifacts=True, artifact_hours=12,
           btd_hours=6, bbpipe_hours=12, export_hours=24, deadline=None,
-          scale=1.0):
+          scale=1.0, ingest_only=False):
     b = dict(DEFAULT_BUDGETS)
     b.update(budgets or {})
     if scale and scale != 1.0:
@@ -128,7 +128,9 @@ def cycle(store, budgets=None, artifacts=True, artifact_hours=12,
         except Exception as exc:
             out["scope"] = {"error": str(exc)[:300]}
 
-    for name, kw in (
+    # ingest_only: distributed mode, where the queue's workers do the active
+    # stages; this process only keeps the DB's inputs fresh
+    for name, kw in () if ingest_only else (
         ("enum", {"limit": b["enum"]}),
         ("dns", {"limit": b["dns"]}),
         ("probe", {"limit": b["probe"]}),
@@ -177,7 +179,8 @@ def _heartbeat(store, payload):
 
 def loop(store, interval=900, budgets=None, artifacts=True,
          artifact_hours=12, btd_hours=6, bbpipe_hours=12, export_hours=24,
-         once=False, deadline_seconds=0, max_cycles=0, scale=1.0):
+         once=False, deadline_seconds=0, max_cycles=0, scale=1.0,
+         ingest_only=False):
     state = os.path.join(os.path.dirname(os.path.abspath(store.path)), "state")
     os.makedirs(state, exist_ok=True)
     lock_path = os.path.join(state, "loop.lock")
@@ -211,7 +214,7 @@ def loop(store, interval=900, budgets=None, artifacts=True,
                 artifact_hours=artifact_hours, btd_hours=btd_hours,
                 bbpipe_hours=bbpipe_hours, export_hours=export_hours,
                 deadline=deadline,
-                scale=scale,
+                scale=scale, ingest_only=ingest_only,
             )
         except Exception as exc:
             result = {"error": str(exc)[:500], "finished": now_iso()}

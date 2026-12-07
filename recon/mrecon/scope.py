@@ -308,16 +308,19 @@ def sync(store, catalog_path, targets_path, wildcards_path, scope_dir=None,
     for pid, p in progs.items():
         bounty = 1 if p.get("b") else 0
         status = p.get("s") or "unknown"
+        active = max(int(p.get(k) or 0) for k in ("U", "S", "L"))
         store.q(
             "INSERT INTO programs(id,platform,name,url,status,bounty,max_reward,"
-            "first_seen,updated_at) VALUES(?,?,?,?,?,?,?,?,?) "
+            "first_seen,updated_at,active_at) VALUES(?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(id) DO UPDATE SET platform=excluded.platform, "
             "name=excluded.name, url=excluded.url, status=excluded.status, "
             "bounty=excluded.bounty, max_reward=excluded.max_reward, "
             "first_seen=COALESCE(programs.first_seen, excluded.first_seen), "
-            "updated_at=excluded.updated_at",
+            "updated_at=excluded.updated_at, "
+            "active_at=COALESCE(excluded.active_at, programs.active_at)",
             (pid, p.get("p"), p.get("n"), p.get("u"), status, bounty,
-             _reward_num(p), _iso_from_epoch(p.get("L")), now_iso()),
+             _reward_num(p), _iso_from_epoch(p.get("L")), now_iso(),
+             _iso_from_epoch(active)),
         )
         counts["programs"] += 1
         if status == "open" and bounty:

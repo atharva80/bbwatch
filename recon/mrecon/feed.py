@@ -8,7 +8,7 @@ last_* timestamps and they are no longer due).
 """
 from .db import iso_ago, now_iso
 from .scope import DIST_BOUNTY_ONLY, DIST_SOURCES, DIST_STATUSES, ScopeIndex
-from .units import PRIORITY, SIZES, chunk, stale_priority
+from .units import PRIORITY, SIZES, chunk, program_boost, stale_priority
 
 LIVE = (200, 201, 202, 203, 204, 301, 302, 303, 307, 308, 401, 403)
 _LIVE_SQL = ",".join(str(s) for s in LIVE)
@@ -82,11 +82,12 @@ def build_units(store, kind, max_units=10, size=None, idx=None,
     """-> (units, dispatched_targets, stats)"""
     size = size or SIZES[kind]
     idx = idx or ScopeIndex.from_store(store)
-    # wide window: most rows can belong to programs the queue has no scope
-    # for (bounty-only), so 2x the need is often too few
-    rows = _candidates(store, kind, max(max_units * size * 2, 500),
+    # wide window: most rows belong to programs the queue has no scope for
+    # (bounty-only) or to lower-ranked programs; ranking happens below
+    rows = _candidates(store, kind, min(max(max_units * size * 8, 5000), WINDOW_MAX),
                        iso_ago(hours=redispatch_hours))
     groups = {}
+    active = _active_at(store)
     stats = {"candidates": len(rows), "no_program": 0}
     for target, last, live in rows:
         pids = sorted(_programs(idx, kind, target))
@@ -97,7 +98,9 @@ def build_units(store, kind, max_units=10, size=None, idx=None,
                 else PRIORITY["validate_url"] if kind == "validate"
                 else stale_priority(last, live=bool(live))
                 or PRIORITY["recheck"])
-        groups.setdefault((pids[0], prio), []).append(target)
+        pid = _best_program(pids, active)
+        prio += program_boost(pid, active.get(pid))
+        groups.setdefault((pid, prio), []).append(target)
     units, taken = [], []
     for (pid, prio), targets in sorted(groups.items(), key=lambda kv: -kv[0][1]):
         version = idx.version(pid)
@@ -115,6 +118,22 @@ def build_units(store, kind, max_units=10, size=None, idx=None,
     stats["units"] = len(units)
     stats["targets"] = len(taken)
     return units, taken, stats
+
+
+WINDOW_MAX = 400000
+
+
+def _active_at(store):
+    try:
+        return {r[0]: r[1] for r in store.q(
+            "SELECT id, active_at FROM programs WHERE active_at IS NOT NULL")}
+    except Exception:
+        return {}
+
+
+def _best_program(pids, active):
+    """A target in several programs is attributed to the highest-ranked one."""
+    return max(sorted(pids), key=lambda p: program_boost(p, active.get(p)))
 
 
 def _programs(idx, kind, target):
@@ -179,10 +198,10 @@ def export_unit():
 # coordinator keeps each kind's *pending* pile sized to how fast it is being
 # drained right now, so bursts get fed and idle periods do not pile up rows
 # in D1 (100k writes/day free; ~6 writes per unit end to end).
-TOPUP_MIN = {"dns": 10, "probe": 10, "check": 5, "passive": 5, "enum": 5,
-             "crawl": 5, "validate": 5, "lead": 10}
-TOPUP_MAX = {"dns": 150, "probe": 150, "check": 80, "passive": 60, "enum": 60,
-             "crawl": 60, "validate": 40, "lead": 40}
+TOPUP_MIN = {"dns": 30, "probe": 40, "check": 20, "passive": 15, "enum": 20,
+             "crawl": 20, "validate": 10, "lead": 20}
+TOPUP_MAX = {"dns": 400, "probe": 600, "check": 300, "passive": 200,
+             "enum": 200, "crawl": 300, "validate": 100, "lead": 60}
 LOOKAHEAD = 3          # keep ~3 cycles of observed drain pending
 DAILY_UNITS = 12000    # enqueued units per UTC day (D1 write budget)
 

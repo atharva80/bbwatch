@@ -10,6 +10,7 @@ lambda/lambda_scope.py; tests pin a known vector.
 """
 import hashlib
 import json
+from datetime import datetime, timezone
 from dataclasses import asdict, dataclass, field
 
 KINDS = ("enum", "dns", "probe", "crawl", "passive", "check", "lead",
@@ -215,3 +216,40 @@ def stale_priority(last_iso, live=True, now_iso_str=None, days_stale=7,
     if not live and age >= days_recheck:
         return PRIORITY["recheck"]
     return None
+
+
+# -- program ranking ----------------------------------------------------------
+# Recon order: platform first (HackerOne > YesWeHack > Intigriti > Bugcrowd >
+# others), then the most recently active programs (bbwatch: platform update,
+# scope change, listing), then the base priority above (<= 100, tie-break).
+#   priority = platform * 2000 + recency * 150 + base
+PLATFORM_RANK = {"h1": 4, "hackerone": 4, "ywh": 3, "yeswehack": 3,
+                 "intigriti": 2, "bugcrowd": 1}
+RECENCY_DAYS = (365, 180, 90, 60, 30, 14, 7, 3, 1)   # -> recency 1..9
+RECENCY_MAX = len(RECENCY_DAYS)
+
+
+def recency_score(active_iso, now=None):
+    if not active_iso:
+        return 0
+    try:
+        t = datetime.strptime(active_iso[:19], "%Y-%m-%dT%H:%M:%S").replace(
+            tzinfo=timezone.utc)
+    except ValueError:
+        return 0
+    age = ((now or datetime.now(timezone.utc)) - t).total_seconds() / 86400
+    return sum(1 for d in RECENCY_DAYS if age < d)
+
+
+def program_boost(program, active_iso=None, recency=None):
+    platform = (program or "").split(":", 1)[0].lower()
+    r = recency_score(active_iso) if recency is None else recency
+    return PLATFORM_RANK.get(platform, 0) * 2000 + r * 150
+
+
+def ranked(units, program, active_iso=None, recency=None):
+    """Add the program boost to units built with base priorities."""
+    boost = program_boost(program, active_iso, recency)
+    for u in units:
+        u.priority = int(u.priority) + boost
+    return units

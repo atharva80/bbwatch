@@ -23,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from .units import MAX_ATTEMPTS, URL_KINDS, Unit, backoff
+from .units import MAX_ATTEMPTS, RECENCY_MAX, URL_KINDS, Unit, backoff, ranked
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -494,7 +494,8 @@ class LocalQueue:
         if enqueue:
             live = [a for a in added if a.get("in_scope", 1) not in (0, False)]
             out["enqueued"] = self.enqueue_many(
-                delta_units(program, live, version), now=now)
+                ranked(delta_units(program, live, version), program,
+                       recency=RECENCY_MAX), now=now)
         return out
 
     def scope_entries(self, program):

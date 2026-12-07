@@ -48,7 +48,7 @@ jobs:
           for id in $(gh run list --workflow recon.yml --status in_progress \
               --json databaseId,startedAt \
               --jq '.[] | select((now - (.startedAt | fromdateiso8601)) > 3600) | .databaseId'); do
-            seen=$(jq -r --arg w "gha-$id" '[.workers[] | select(.worker==$w) | .last_seen] | max // 0' <<<"$stats")
+            seen=$(jq -r --arg w "gha-$id" '[.workers[] | select(.worker==$w or (.worker|startswith($w + "-"))) | .last_seen] | max // 0' <<<"$stats")
             age=$(( now - seen ))
             echo "run $id: worker last seen ${age}s ago"
             if [ "$age" -gt 3600 ]; then

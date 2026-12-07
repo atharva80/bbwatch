@@ -180,6 +180,7 @@ def cmd_loop(args):
         deadline_seconds=args.deadline,
         max_cycles=args.max_cycles,
         scale=args.scale,
+        ingest_only=args.ingest_only,
     )
 
 
@@ -707,6 +708,9 @@ def build_parser():
                    help="stop after N cycles (0 = unlimited)")
     s.add_argument("--scale", type=float, default=1.0,
                    help="multiply all per-cycle budgets (worker drain mode)")
+    s.add_argument("--ingest-only", action="store_true",
+                   help="imports/scope refresh only; no enum/dns/probe/urls/passive "
+                        "(distributed mode: the queue's workers scan)")
     s.set_defaults(func=cmd_loop)
 
     return p
