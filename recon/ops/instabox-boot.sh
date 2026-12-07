@@ -26,6 +26,7 @@ RATE="${MASRECON_RATE:-150}"
 # One id per service start (not per kernel boot): a restarted session must
 # requeue the previous session's leases immediately.
 BOOT_ID="${MASRECON_BOOT_ID:-$(cat /proc/sys/kernel/random/uuid 2>/dev/null || date +%s%N)}"
+mkdir -p "$ROOT/state" "$ROOT/tmp"          # not in a fresh clone (gitignored)
 echo "$BOOT_ID" > "$ROOT/state/instabox-session"
 DEADLINE="${MASRECON_DEADLINE:-27900}"   # 7h45m of an 8h window; 15m reserve
 
