@@ -348,7 +348,14 @@ def cmd_coordinate(args):
     kinds = [k.strip() for k in args.kinds.split(",") if k.strip()]
     local = [k.strip() for k in args.local_kinds.split(",") if k.strip()]
     stop_at = time.time() + args.deadline if args.deadline else None
-    prev, last_snap = {}, None
+    # finished-unit counts from the last snapshot, kept across restarts so the
+    # first cycle after the laptop comes back sizes the buffer from real drain
+    try:
+        prev = json.loads(store.get_meta("topup_prev") or "{}")
+    except ValueError:
+        prev = {}
+    last_snap = None
+    last_full = 0.0
     while True:
         try:
             if args.max_units:            # fixed size per kind (old behaviour)
@@ -359,7 +366,9 @@ def cmd_coordinate(args):
                 # cached /stats (Worker cron, every 15 min): a full live count
                 # per cycle would eat D1's free read quota
                 st = q.stats() or {}
-                snap = st.get("now")
+                # cached_at identifies the Worker's stats snapshot ("now" is
+                # the request time, different on every call)
+                snap = st.get("cached_at") or st.get("now")
                 if snap is not None and snap == last_snap:
                     # same snapshot as last cycle: feeding again would double
                     # count; only the local kinds run
@@ -367,6 +376,8 @@ def cmd_coordinate(args):
                 else:
                     plan, prev = feed.plan_topup(st.get("units") or {}, kinds,
                                                  prev, today, local)
+                    store.set_meta("topup_prev", json.dumps(prev))
+                    store.commit()
                     last_snap = snap
             fed = feed.feed(store, q, kinds, max_units=plan,
                             bounty_only=args.bounty_only, local_kinds=local)
@@ -379,11 +390,35 @@ def cmd_coordinate(args):
             src = q if args.queue else q.artifact_dir
             merged = mmod.merge(store, src)
             print(f"{now_iso()} merge {json.dumps(merged, sort_keys=True)}", flush=True)
+            if args.queue and not args.no_publish:
+                # dashboard data: infra every cycle, full summary hourly
+                from . import publish as pub
+                full = time.time() - last_full >= args.publish_every
+                try:
+                    r = pub.publish(store, q, os.path.dirname(os.path.abspath(store.path)),
+                                    full=full)
+                    if full:
+                        last_full = time.time()
+                    print(f"{now_iso()} publish {json.dumps(r, sort_keys=True)}", flush=True)
+                except Exception as exc:
+                    print(f"{now_iso()} publish error: {exc}", flush=True)
         except Exception as exc:
             print(f"{now_iso()} coordinate error: {exc}", flush=True)
         if args.once or (stop_at and time.time() + args.interval > stop_at):
             break
         time.sleep(args.interval)
+    store.close()
+    return 0
+
+
+def cmd_publish(args):
+    from . import publish as pub
+    if not args.queue:
+        raise SystemExit("publish needs --queue (or $MASRECON_QUEUE)")
+    store = _store(args)
+    r = pub.publish(store, _queue(args), os.path.dirname(os.path.abspath(store.path)),
+                    full=not args.infra_only)
+    _print_json(r)
     store.close()
     return 0
 
@@ -614,11 +649,20 @@ def build_parser():
                    help="fixed units per kind per cycle (0 = size to demand)")
     s.add_argument("--bounty-only", action="store_true",
                    help="feed only bounty programs (match scope-push --bounty-only)")
+    s.add_argument("--no-publish", action="store_true",
+                   help="do not publish dashboard data (recon/ in the queue)")
+    s.add_argument("--publish-every", type=int, default=3600,
+                   help="seconds between full recon summaries (infra every cycle)")
     s.add_argument("--interval", type=int, default=900,
                    help="seconds; matches the Worker's 15-min stats snapshot")
     s.add_argument("--deadline", type=int, default=0)
     s.add_argument("--once", action="store_true")
     s.set_defaults(func=cmd_coordinate)
+
+    s = sub.add_parser("publish", help="upload recon dashboard data to the queue")
+    _queue_args(s)
+    s.add_argument("--infra-only", action="store_true")
+    s.set_defaults(func=cmd_publish)
 
     s = sub.add_parser("pipeline", help="program-scoped recon -> surface -> leads -> POCs")
     s.add_argument("--programs", default="", help="comma-separated ids/names")

@@ -18,6 +18,7 @@
 import json
 import os
 import signal
+import sys
 import socket
 import threading
 import time
@@ -296,12 +297,32 @@ class Worker:
         return self.stats
 
 
-def install_signals(worker):
+STOP_GRACE = 45   # s after SIGTERM: in-flight units may finish, then their
+                  # leases are released (systemd/GHA/Instabox kill at 60 s)
+
+
+def install_signals(worker, grace=STOP_GRACE):
+    def abandon():
+        # still busy after the grace: hand the leases back now (another worker
+        # picks the units up at once) and exit cleanly instead of being killed
+        try:
+            r = worker.q.offline(worker.worker, worker.boot)
+            _log(f"stop grace over: released {r.get('released', 0) if isinstance(r, dict) else '?'}"
+                 " leases; exiting")
+        except Exception as exc:
+            _log(f"stop grace over: offline failed ({exc}); exiting")
+        sys.stdout.flush()
+        os._exit(0)
+
     def handler(signum, frame):
         if worker.stop.is_set():
-            raise SystemExit(128 + signum)
-        _log(f"signal {signum}: no new claims; finishing in-flight units")
+            abandon()
+        _log(f"signal {signum}: no new claims; finishing in-flight units "
+             f"(up to {grace}s)")
         worker.stop.set()
+        t = threading.Timer(grace, abandon)
+        t.daemon = True
+        t.start()
     signal.signal(signal.SIGTERM, handler)
     signal.signal(signal.SIGINT, handler)
 

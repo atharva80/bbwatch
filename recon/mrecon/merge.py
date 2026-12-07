@@ -86,19 +86,31 @@ def _rewind(key, seconds=CURSOR_REWIND):
     return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(t - seconds))
 
 
+FETCH_THREADS = 8      # downloads run in parallel (~1 s each over the
+                       # network); records are still applied one at a time
+
+
 def _iter_queue(client, store, page=200):
+    from concurrent.futures import ThreadPoolExecutor
     cur_key = "merge_cursor:" + client.base
     after = store.get_meta(cur_key) or ""
-    while True:
-        items = client.list_artifacts(after=after, limit=page)
-        if not items:
-            break
-        for item in items:
-            yield item["key"], (lambda item=item: client.download(item))
-            after = item["key"]
-        yield None, after          # page boundary: advance the cursor
-        if len(items) < page:
-            break
+    with ThreadPoolExecutor(max_workers=FETCH_THREADS) as pool:
+        while True:
+            items = client.list_artifacts(after=after, limit=page)
+            if not items:
+                break
+            # prefetch only what is not merged yet (the rewound cursor re-lists
+            # the last 30 min every cycle)
+            futs = {it["key"]: pool.submit(client.download, it)
+                    for it in items if not _merged(store, it["key"])}
+            for item in items:
+                f = futs.get(item["key"])
+                yield item["key"], ((lambda f=f: f.result()) if f else
+                                    (lambda item=item: client.download(item)))
+                after = item["key"]
+            yield None, after          # page boundary: advance the cursor
+            if len(items) < page:
+                break
 
 
 def merge(store, source, dry_run=False, limit=0, progress=None):
