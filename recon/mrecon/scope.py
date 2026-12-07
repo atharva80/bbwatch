@@ -31,19 +31,29 @@ DIST_STATUSES = ("open",)
 # feed, scope bootstrap/deltas, the scope webhook and worker-side local
 # scope all enforce it, so a VDP target can never be claimed and run.
 DIST_BOUNTY_ONLY = True
+# ...and only on these platforms (HackerOne, YesWeHack, Intigriti, Bugcrowd;
+# both id prefixes bbwatch uses). Immunefi, HackenProof, Cantina, Sherlock
+# and every other platform are never recon'd by the distributed system.
+DIST_PLATFORMS = ("h1", "hackerone", "ywh", "yeswehack", "intigriti", "bugcrowd")
+
+
+def platform_allowed(program):
+    return (program or "").split(":", 1)[0].lower() in DIST_PLATFORMS
 
 
 def bounty_program_ids(store=None, catalog_path=None):
-    """Open, bounty-paying program ids from the local DB or a bbwatch
-    catalog.json; None when neither is available."""
+    """Open, bounty-paying program ids on DIST_PLATFORMS, from the local DB
+    or a bbwatch catalog.json; None when neither is available."""
     if store is not None:
         return {r[0] for r in store.q(
-            "SELECT id FROM programs WHERE bounty=1 AND status='open'")}
+            "SELECT id FROM programs WHERE bounty=1 AND status='open'")
+                if platform_allowed(r[0])}
     if catalog_path and os.path.exists(catalog_path):
         with open(catalog_path, "r", encoding="utf-8") as fh:
             cat = json.load(fh)
         return {p["id"] for p in cat.get("programs", [])
-                if p.get("id") and p.get("b") and (p.get("s") or "open") == "open"}
+                if p.get("id") and p.get("b") and (p.get("s") or "open") == "open"
+                and platform_allowed(p["id"])}
     return None
 
 MAX_REMOVED_FRACTION = 0.2
@@ -153,6 +163,8 @@ class ScopeIndex:
             pid = r["program_id"]
             if not pid or (programs and pid not in programs):
                 continue
+            if bounty_only and not platform_allowed(pid):
+                continue                  # distributed policy: platforms too
             asset = r["asset"] or ""
             if asset.startswith("oos:"):
                 pattern = asset[4:]
@@ -513,6 +525,8 @@ def full_scope(store, programs=None, sources=DIST_SOURCES,
         sql += " AND p.bounty=1"
     for r in store.q(sql, args):
         if programs and r["program_id"] not in programs:
+            continue
+        if not platform_allowed(r["program_id"]):
             continue
         asset = r["asset"]
         if asset.startswith("oos:"):

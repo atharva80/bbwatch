@@ -9,7 +9,9 @@ Every merged key is recorded in `merged_artifacts` in the same transaction
 as its rows, so re-running merge is a no-op and a crash mid-artifact rolls
 back cleanly.
 """
+import calendar
 import glob
+import time
 import json
 import os
 
@@ -69,6 +71,21 @@ def _iter_dir(path):
         yield os.path.basename(f), (lambda f=f: _read(f))
 
 
+CURSOR_REWIND = 1800   # s; keys carry the upload time, but a unit's /result
+                       # (which lists its artifact) can land after a newer
+                       # key already moved the cursor: re-list the last 30 min
+
+
+def _rewind(key, seconds=CURSOR_REWIND):
+    """'20261207T193512Z_w_dns_..' -> '20261207T190512Z' (sorts before every
+    key uploaded in the last `seconds`)."""
+    try:
+        t = calendar.timegm(time.strptime(key[:16], "%Y%m%dT%H%M%SZ"))
+    except (ValueError, TypeError):
+        return key
+    return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(t - seconds))
+
+
 def _iter_queue(client, store, page=200):
     cur_key = "merge_cursor:" + client.base
     after = store.get_meta(cur_key) or ""
@@ -98,7 +115,7 @@ def merge(store, source, dry_run=False, limit=0, progress=None):
             # is the real idempotency guard. A page with a failed artifact
             # does not advance it, so the failure is retried next run.
             if not dry_run and not page_error:
-                store.set_meta("merge_cursor:" + source.base, fetch)
+                store.set_meta("merge_cursor:" + source.base, _rewind(fetch))
                 store.commit()
             page_error = False
             continue

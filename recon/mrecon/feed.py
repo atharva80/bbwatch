@@ -200,9 +200,11 @@ def export_unit():
 # in D1 (100k writes/day free; ~6 writes per unit end to end).
 TOPUP_MIN = {"dns": 30, "probe": 40, "check": 20, "passive": 15, "enum": 20,
              "crawl": 20, "validate": 10, "lead": 20}
-TOPUP_MAX = {"dns": 400, "probe": 600, "check": 300, "passive": 200,
-             "enum": 200, "crawl": 300, "validate": 100, "lead": 60}
-LOOKAHEAD = 3          # keep ~3 cycles of observed drain pending
+TOPUP_MAX = {"dns": 400, "probe": 2000, "check": 1000, "passive": 600,
+             "enum": 600, "crawl": 1000, "validate": 300, "lead": 60}
+LOOKAHEAD = 48         # keep ~12 h (48 cycles of 15 min) of observed drain
+                       # pending: the laptop is the only feeder, and remote
+                       # workers must not run dry while it is off
 DAILY_UNITS = 12000    # enqueued units per UTC day (D1 write budget)
 
 
