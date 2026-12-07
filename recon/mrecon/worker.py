@@ -188,6 +188,11 @@ class Worker:
             self.q.result(unit.id, self.worker, "done", counts=counts)
             return "done"
         key = artifact_key(unit, self.worker)
+        # recreated per unit: a session cleanup (e.g. an old Instabox boot's
+        # exit trap) may delete tmp/ under a running worker, and failing
+        # units for that would burn their attempts
+        os.makedirs(self.artifact_dir, exist_ok=True)
+        os.makedirs(active.TMP_DIR, exist_ok=True)
         path = os.path.join(self.artifact_dir, key)
         rec = Recorder(path, {"unit": unit.to_dict(), "worker": self.worker,
                               "boot_id": self.boot, "started": now_iso(),

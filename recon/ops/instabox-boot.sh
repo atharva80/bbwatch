@@ -50,6 +50,11 @@ curl -fsS -X POST "$QUEUE/worker/register" \
 
 # 4. graceful release on any exit (deadline, SIGTERM, crash handling by systemd)
 cleanup() {
+  # a newer session may already run (refresh = new boot script while this one
+  # is being killed): never touch its leases or tmp/
+  if [ "$(cat "$ROOT/state/instabox-session" 2>/dev/null)" != "$BOOT_ID" ]; then
+    return 0
+  fi
   curl -fsS -X POST "$QUEUE/worker/offline" \
     -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
     -d "{\"worker\":\"$WORKER\",\"boot_id\":\"$BOOT_ID\"}" >/dev/null 2>&1 || true
