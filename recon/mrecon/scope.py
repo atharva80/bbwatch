@@ -27,6 +27,24 @@ from .db import now_iso
 DIST_SOURCES = ("bbwatch", "bbwatch:oos")
 # only programs that currently accept reports are scanned by the fleet
 DIST_STATUSES = ("open",)
+# Policy: distributed recon covers bounty-paying programs only. Not a flag:
+# feed, scope bootstrap/deltas, the scope webhook and worker-side local
+# scope all enforce it, so a VDP target can never be claimed and run.
+DIST_BOUNTY_ONLY = True
+
+
+def bounty_program_ids(store=None, catalog_path=None):
+    """Open, bounty-paying program ids from the local DB or a bbwatch
+    catalog.json; None when neither is available."""
+    if store is not None:
+        return {r[0] for r in store.q(
+            "SELECT id FROM programs WHERE bounty=1 AND status='open'")}
+    if catalog_path and os.path.exists(catalog_path):
+        with open(catalog_path, "r", encoding="utf-8") as fh:
+            cat = json.load(fh)
+        return {p["id"] for p in cat.get("programs", [])
+                if p.get("id") and p.get("b") and (p.get("s") or "open") == "open"}
+    return None
 
 MAX_REMOVED_FRACTION = 0.2
 MIN_REMOVED_GUARD = 50
@@ -158,10 +176,16 @@ class ScopeIndex:
         return idx
 
     @classmethod
-    def from_bbwatch_state(cls, directory):
+    def from_bbwatch_state(cls, directory, bounty_only=False):
         """bbwatch state branch scope-*.json: programs -> {"a": rows},
-        row = [target, category, type, in_scope, bounty, sev, tier, date, k]."""
+        row = [target, category, type, in_scope, bounty, sev, tier, date, k].
+        bounty_only: keep only open bounty programs per catalog.json in the
+        same directory; no catalog -> nothing (default deny)."""
         idx = cls()
+        keep = None
+        if bounty_only:
+            keep = bounty_program_ids(
+                catalog_path=os.path.join(directory, "catalog.json")) or set()
         for path in sorted(glob.glob(os.path.join(directory, "scope-*.json"))):
             try:
                 with open(path, "r", encoding="utf-8") as fh:
@@ -169,6 +193,8 @@ class ScopeIndex:
             except (OSError, ValueError):
                 continue
             for pid, entry in (data.get("programs") or {}).items():
+                if keep is not None and pid not in keep:
+                    continue
                 for row in entry.get("a") or []:
                     if len(row) < 4 or row[1] not in ("web", "wildcard", "ip",
                                                       "api", "url"):
@@ -440,8 +466,16 @@ def publish(queue, delta, store=None, secret=None, enqueue=True):
     assets and enqueues units for added ones."""
     idx = (ScopeIndex.from_store(store, sources=DIST_SOURCES)
            if store is not None else None)
-    out = {"programs": 0, "enqueued": 0, "cancelled": 0}
+    # bounty-only: additions for other programs are dropped (removals still
+    # go through: cancelling is always safe)
+    paid = bounty_program_ids(store) if (DIST_BOUNTY_ONLY and store is not None) else None
+    out = {"programs": 0, "enqueued": 0, "cancelled": 0, "skipped_not_bounty": 0}
     for pid, d in sorted(delta_by_program(delta).items()):
+        if paid is not None and pid not in paid:
+            if not d["removed"]:
+                out["skipped_not_bounty"] += 1
+                continue
+            d = {"added": [], "removed": d["removed"]}
         version = idx.version(pid) if idx else ""
         if hasattr(queue, "scope_delta"):
             r = queue.scope_delta(pid, d["added"], d["removed"], version,
@@ -458,7 +492,7 @@ def publish(queue, delta, store=None, secret=None, enqueue=True):
 
 
 def full_scope(store, programs=None, sources=DIST_SOURCES,
-               statuses=DIST_STATUSES, bounty_only=False):
+               statuses=DIST_STATUSES, bounty_only=DIST_BOUNTY_ONLY):
     """Every active scope row as an 'added' delta (bootstrap a new queue).
     Default: bbwatch-owned rows of open programs only."""
     added = []
@@ -472,7 +506,7 @@ def full_scope(store, programs=None, sources=DIST_SOURCES,
     if statuses:
         sql += " AND p.status IN (" + ",".join("?" for _ in statuses) + ")"
         args += list(statuses)
-    if bounty_only:
+    if bounty_only or DIST_BOUNTY_ONLY:
         sql += " AND p.bounty=1"
     for r in store.q(sql, args):
         if programs and r["program_id"] not in programs:

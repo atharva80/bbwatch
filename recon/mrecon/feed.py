@@ -7,7 +7,7 @@ until `redispatch_hours` pass (by then merge has normally moved their
 last_* timestamps and they are no longer due).
 """
 from .db import iso_ago, now_iso
-from .scope import DIST_SOURCES, DIST_STATUSES, ScopeIndex
+from .scope import DIST_BOUNTY_ONLY, DIST_SOURCES, DIST_STATUSES, ScopeIndex
 from .units import PRIORITY, SIZES, chunk, stale_priority
 
 LIVE = (200, 201, 202, 203, 204, 301, 302, 303, 307, 308, 401, 403)
@@ -137,7 +137,7 @@ def feed(store, queue, kinds, max_units=10, size=None, dry_run=False,
     local_kinds: kinds run here, in-process, instead of being enqueued
     (lead: offline classification of URLs only this DB holds)."""
     idx = ScopeIndex.from_store(store, sources=sources, statuses=statuses,
-                                bounty_only=bounty_only)
+                                bounty_only=bounty_only or DIST_BOUNTY_ONLY)
     out = {}
     for kind in kinds:
         n = max_units.get(kind, 0) if isinstance(max_units, dict) else max_units

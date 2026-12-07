@@ -27,7 +27,7 @@ import uuid
 from . import active
 from .artifact import Recorder
 from .db import now_iso
-from .scope import ScopeIndex
+from .scope import DIST_BOUNTY_ONLY, DIST_STATUSES, ScopeIndex
 from .units import ROOT_KINDS
 
 KIND_TIMEOUT = {"enum": 600, "dns": 600, "probe": 900, "crawl": 600,
@@ -307,10 +307,12 @@ def install_signals(worker):
 
 
 def local_scope_from(store=None, scope_dir=None):
+    # local scope = second opinion next to the queue's: bounty programs only
     if scope_dir and os.path.isdir(scope_dir):
-        return ScopeIndex.from_bbwatch_state(scope_dir)
+        return ScopeIndex.from_bbwatch_state(scope_dir, bounty_only=DIST_BOUNTY_ONLY)
     if store is not None:
-        return ScopeIndex.from_store(store)
+        return ScopeIndex.from_store(store, statuses=DIST_STATUSES,
+                                     bounty_only=DIST_BOUNTY_ONLY)
     return None
 
 
