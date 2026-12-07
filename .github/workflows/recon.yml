@@ -1,0 +1,98 @@
+name: recon
+
+# Shared-queue worker on the public bbwatch repo (unmetered minutes).
+# Sliding window, same failover pattern as bbwatch's watch.yml:
+#   1. first step queues the successor (held by the concurrency group)
+#   2. the successor starts as soon as this run ends, however it ends
+#   3. recon-keeper.yml is the independent backstop
+#   4. the worker stops claiming at --deadline, so it ends before the 6 h kill
+#
+# It only drains the shared queue (probe/check/dns/passive). It never runs
+# `massrecon loop`, keeps no DB, and uploads no recon data to GitHub:
+# results go to R2 through the queue; the artifact below is counts only.
+#
+# Repo config: vars.QUEUE_URL, secrets.QUEUE_TOKEN. Without QUEUE_URL the
+# job is skipped.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Work window in minutes (max 320)"
+        default: "320"
+  schedule:
+    - cron: "17,47 * * * *"
+
+permissions:
+  contents: read    # read-only fetch of bbwatch's state branch (scope)
+  actions: write    # queue the successor
+
+concurrency:
+  group: recon
+  cancel-in-progress: false
+
+jobs:
+  worker:
+    if: ${{ vars.QUEUE_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 355          # GitHub hard cap is 360
+    defaults:
+      run:
+        working-directory: recon
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      WINDOW_MIN: ${{ inputs.minutes || '320' }}
+      MASRECON_QUEUE: ${{ vars.QUEUE_URL }}
+      MASRECON_QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
+      WORKER_ID: gha-${{ github.run_id }}
+      BOOT_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Queue successor
+        run: bash ops/ensure-recon.sh "$GITHUB_RUN_ID"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install tools (pinned)
+        run: bash ops/gha-setup.sh
+
+      - name: Restore scope cache (read-only)
+        run: bash ops/gha-scope.sh restore
+
+      - name: Drain the shared queue
+        # 320 min of work inside a 355 min job; --deadline stops claiming
+        # and bounds every tool run, leaving time for the steps below.
+        timeout-minutes: 335
+        run: |
+          mins=$(( WINDOW_MIN > 320 ? 320 : WINDOW_MIN ))
+          ./massrecon worker --queue "$MASRECON_QUEUE" \
+            --kinds probe,check,dns,passive --max-units 200 \
+            --deadline $(( mins * 60 )) --concurrency 8 --rate 100 \
+            --worker-id "$WORKER_ID" --boot-id "$BOOT_ID" \
+            --scope-dir state/bbwatch --summary state/worker-summary.json
+
+      - name: Release leases
+        if: always()
+        run: ./massrecon worker-ctl offline --queue "$MASRECON_QUEUE" --worker-id "$WORKER_ID" --boot-id "$BOOT_ID" || true
+
+      - name: Upload run summary (counts only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: recon-summary-${{ github.run_id }}
+          path: recon/state/worker-summary.json
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Make sure a successor is still queued
+        if: always()
+        run: bash ops/ensure-recon.sh "$GITHUB_RUN_ID"

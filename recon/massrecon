@@ -1,0 +1,13 @@
+#!/usr/bin/env python3
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+TMP = os.path.join(ROOT, "tmp")
+os.makedirs(TMP, exist_ok=True)
+os.environ["TMPDIR"] = TMP
+sys.path.insert(0, ROOT)
+from mrecon.cli import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

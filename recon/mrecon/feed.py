@@ -1,0 +1,220 @@
+"""Feeder: turn the local DB backlog into queue units.
+
+Every target is attributed to one program that allows it (ScopeIndex,
+deny-wins); unattributable targets stay with the local loop. Targets handed
+to the queue are recorded in `dispatch`, so they are not enqueued again
+until `redispatch_hours` pass (by then merge has normally moved their
+last_* timestamps and they are no longer due).
+"""
+from .db import iso_ago, now_iso
+from .scope import DIST_SOURCES, DIST_STATUSES, ScopeIndex
+from .units import PRIORITY, SIZES, chunk, stale_priority
+
+LIVE = (200, 201, 202, 203, 204, 301, 302, 303, 307, 308, 401, 403)
+_LIVE_SQL = ",".join(str(s) for s in LIVE)
+
+
+def _candidates(store, kind, n, redispatch):
+    """-> [(target, last_iso, live_flag)] ordered oldest first."""
+    d = ("LEFT JOIN dispatch d ON d.kind=? AND d.target={col} "
+         "WHERE (d.ts IS NULL OR d.ts < ?) AND ")
+    if kind == "dns":
+        sql = ("SELECT s.host, s.last_dns, COALESCE(s.resolved,1) FROM subdomains s "
+               + d.format(col="s.host") +
+               "s.scoped=1 AND (s.last_dns IS NULL OR s.last_dns < ?) "
+               "ORDER BY s.last_dns, s.host LIMIT ?")
+        args = ("dns", redispatch, iso_ago(days=3), n)
+    elif kind == "probe":
+        sql = ("SELECT s.host, h.last_probe, "
+               f"CASE WHEN h.status IN ({_LIVE_SQL}) THEN 1 ELSE 0 END "
+               "FROM subdomains s LEFT JOIN hosts h ON h.host=s.host "
+               + d.format(col="s.host") +
+               "s.scoped=1 AND (s.resolved IS NULL OR s.resolved=1) "
+               "AND (h.last_probe IS NULL OR h.last_probe < ?) "
+               "ORDER BY h.last_probe, s.host LIMIT ?")
+        args = ("probe", redispatch, iso_ago(days=7), n)
+    elif kind == "crawl":
+        sql = ("SELECT h.url, h.last_crawl, 1 FROM hosts h "
+               "JOIN subdomains s ON s.host=h.host "
+               + d.format(col="h.url") +
+               f"s.scoped=1 AND h.status IN ({_LIVE_SQL}) AND h.url IS NOT NULL "
+               "AND (h.last_crawl IS NULL OR h.last_crawl < ?) "
+               "ORDER BY h.last_crawl, h.host LIMIT ?")
+        args = ("crawl", redispatch, iso_ago(days=7), n)
+    elif kind == "check":
+        sql = ("SELECT h.host, d.ts, 1 FROM hosts h "
+               "JOIN subdomains s ON s.host=h.host "
+               + d.format(col="h.host") +
+               f"s.scoped=1 AND h.status IN ({_LIVE_SQL}) "
+               "ORDER BY d.ts, h.host LIMIT ?")
+        args = ("check", iso_ago(days=30), n)
+    elif kind == "passive":
+        sql = ("SELECT r.root, r.last_passive, 1 FROM roots r "
+               + d.format(col="r.root") +
+               "r.in_scope=1 AND (r.last_passive IS NULL OR r.last_passive < ?) "
+               "ORDER BY r.last_passive, r.root LIMIT ?")
+        args = ("passive", redispatch, iso_ago(days=7), n)
+    elif kind == "enum":
+        sql = ("SELECT w.root, w.last_enum, 1 FROM wildcards w "
+               + d.format(col="w.root") +
+               "w.in_scope=1 AND w.root IS NOT NULL "
+               "AND (w.last_enum IS NULL OR w.last_enum < ?) "
+               "ORDER BY w.last_enum, w.pattern LIMIT ?")
+        args = ("enum", redispatch, iso_ago(days=7), n)
+    elif kind == "validate":
+        sql = ("SELECT l.url, NULL, 1 FROM leads l "
+               + d.format(col="l.url") +
+               "l.type IN ('redirect','xss') AND l.validated=0 "
+               "AND l.source='lead' ORDER BY l.first_seen LIMIT ?")
+        args = ("validate", iso_ago(days=30), n)
+    elif kind == "lead":
+        sql = ("SELECT u.url, NULL, 1 FROM urls u "
+               + d.format(col="u.url") +
+               "u.url LIKE '%?%' ORDER BY u.h LIMIT ?")
+        args = ("lead", iso_ago(days=3650), n)
+    else:
+        return []
+    return store.q(sql, args).fetchall()
+
+
+def build_units(store, kind, max_units=10, size=None, idx=None,
+                redispatch_hours=24):
+    """-> (units, dispatched_targets, stats)"""
+    size = size or SIZES[kind]
+    idx = idx or ScopeIndex.from_store(store)
+    # wide window: most rows can belong to programs the queue has no scope
+    # for (bounty-only), so 2x the need is often too few
+    rows = _candidates(store, kind, max(max_units * size * 2, 500),
+                       iso_ago(hours=redispatch_hours))
+    groups = {}
+    stats = {"candidates": len(rows), "no_program": 0}
+    for target, last, live in rows:
+        pids = sorted(_programs(idx, kind, target))
+        if not pids:
+            stats["no_program"] += 1
+            continue
+        prio = (PRIORITY["new_url"] if kind == "lead"
+                else PRIORITY["validate_url"] if kind == "validate"
+                else stale_priority(last, live=bool(live))
+                or PRIORITY["recheck"])
+        groups.setdefault((pids[0], prio), []).append(target)
+    units, taken = [], []
+    for (pid, prio), targets in sorted(groups.items(), key=lambda kv: -kv[0][1]):
+        version = idx.version(pid)
+        if kind in ("enum", "passive"):
+            batch = [u for t in targets for u in chunk(
+                kind, [t], pid, root=t, priority=prio, scope_version=version, size=1)]
+        else:
+            batch = chunk(kind, targets, pid, priority=prio,
+                          scope_version=version, size=size)
+        for u in batch:
+            if len(units) >= max_units:
+                break
+            units.append(u)
+            taken.extend(u.targets)
+    stats["units"] = len(units)
+    stats["targets"] = len(taken)
+    return units, taken, stats
+
+
+def _programs(idx, kind, target):
+    if kind in ("enum", "passive"):
+        return {p for p in idx.allow_roots.get(target, ())
+                if idx.root_allowed(p, target)} or {
+                    p for p in idx.programs_for(target)}
+    from .queue import target_host
+    return idx.programs_for(target_host(kind, target))
+
+
+def feed(store, queue, kinds, max_units=10, size=None, dry_run=False,
+         redispatch_hours=24, sources=DIST_SOURCES, statuses=DIST_STATUSES,
+         bounty_only=False, local_kinds=()):
+    """Enqueue up to max_units per kind into a LocalQueue or QueueClient.
+    Attribution uses the same (bbwatch) scope the queue holds, so workers
+    never receive units whose program scope they cannot verify.
+
+    max_units: int (same for every kind) or {kind: n} (from plan_topup).
+    local_kinds: kinds run here, in-process, instead of being enqueued
+    (lead: offline classification of URLs only this DB holds)."""
+    idx = ScopeIndex.from_store(store, sources=sources, statuses=statuses,
+                                bounty_only=bounty_only)
+    out = {}
+    for kind in kinds:
+        n = max_units.get(kind, 0) if isinstance(max_units, dict) else max_units
+        if n <= 0:
+            continue
+        units, taken, stats = build_units(store, kind, n, size, idx,
+                                          redispatch_hours)
+        if units and not dry_run:
+            if kind in local_kinds:
+                from . import active
+                stats["local"] = 0
+                for u in units:
+                    active.RUNNERS[kind](store, u.targets, program=u.program)
+                    stats["local"] += 1
+            elif hasattr(queue, "enqueue_many"):
+                stats["inserted"] = queue.enqueue_many(units)
+            else:
+                stats["inserted"] = queue.enqueue(units).get("inserted", 0)
+            ts = now_iso()
+            store.x("INSERT INTO dispatch(kind,target,ts) VALUES(?,?,?) "
+                    "ON CONFLICT(kind,target) DO UPDATE SET ts=excluded.ts",
+                    [(kind, t, ts) for t in taken])
+            store.commit()
+        out[kind] = stats
+    return out
+
+
+def export_unit():
+    """Daily export unit for the laptop (no network, no scope targets)."""
+    from .units import Unit
+    day = now_iso()[:10]
+    return Unit.make("export", ["export:" + day], "local", priority=10)
+
+
+# -- demand-driven top-up -----------------------------------------------------
+# Workers come and go: Lambda X1/X2 tick every 5/30 min (always on, small),
+# GHA runs 5 h bursts, Instabox lives 8 h windows and can die any time, the
+# laptop is on whenever it is on. Instead of a fixed N units per cycle the
+# coordinator keeps each kind's *pending* pile sized to how fast it is being
+# drained right now, so bursts get fed and idle periods do not pile up rows
+# in D1 (100k writes/day free; ~6 writes per unit end to end).
+TOPUP_MIN = {"dns": 10, "probe": 10, "check": 5, "passive": 5, "enum": 5,
+             "crawl": 5, "validate": 5, "lead": 10}
+TOPUP_MAX = {"dns": 150, "probe": 150, "check": 80, "passive": 60, "enum": 60,
+             "crawl": 60, "validate": 40, "lead": 40}
+LOOKAHEAD = 3          # keep ~3 cycles of observed drain pending
+DAILY_UNITS = 12000    # enqueued units per UTC day (D1 write budget)
+
+
+def _finished(by_status):
+    return sum(int(by_status.get(s, 0)) for s in ("done", "failed", "cancelled"))
+
+
+def plan_topup(units_stats, kinds, prev, enqueued_today=0, local_kinds=(),
+               daily=DAILY_UNITS):
+    """units_stats: queue /stats 'units' ({kind: {status: n}}); prev: the
+    previous cycle's {kind: finished}. -> ({kind: n_to_add}, {kind: finished})
+
+    target = clamp(drain_last_cycle * LOOKAHEAD, TOPUP_MIN, TOPUP_MAX)
+    add    = target - pending, only once pending fell below target/2
+    Local kinds (lead) never touch the queue: always TOPUP_MIN per cycle."""
+    plan, seen = {}, {}
+    budget = max(0, daily - enqueued_today)
+    for kind in kinds:
+        if kind in local_kinds:
+            plan[kind] = TOPUP_MIN.get(kind, 10)
+            continue
+        st = units_stats.get(kind) or {}
+        fin = _finished(st)
+        seen[kind] = fin
+        drained = max(0, fin - prev.get(kind, fin))
+        pending = int(st.get("pending", 0))
+        target = min(TOPUP_MAX.get(kind, 50),
+                     max(TOPUP_MIN.get(kind, 5), drained * LOOKAHEAD))
+        n = target - pending if pending < target / 2 else 0
+        n = max(0, min(n, budget))
+        budget -= n
+        if n:
+            plan[kind] = n
+    return plan, seen

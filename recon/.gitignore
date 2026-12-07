@@ -1,0 +1,7 @@
+# runtime only: nothing below may ever be committed (scope/recon data)
+*.db
+*.db-*
+state/
+tmp/
+recon/
+programs/

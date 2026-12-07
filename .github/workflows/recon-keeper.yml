@@ -1,0 +1,77 @@
+name: recon-keeper
+
+# Backstop for recon.yml, three triggers deep (same pattern as bbwatch's
+# keeper.yml, which this does not touch):
+#   - every 10 min (GitHub cron jitters, so it is not the only trigger)
+#   - whenever a recon run completes, whatever its conclusion
+#   - on demand
+# Heartbeat comes from the queue (/stats workers), not bbwatch's state
+# branch, so bbwatch's state format is untouched.
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_run:
+    workflows: [recon]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: recon-keeper
+  cancel-in-progress: false
+
+jobs:
+  keep:
+    if: ${{ vars.QUEUE_URL != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      QUEUE_URL: ${{ vars.QUEUE_URL }}
+      QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Watchdog
+        # A healthy GHA worker heartbeats every 5 min. A run older than 1 h
+        # whose worker has not been seen for 1 h is wedged: cancel it, the
+        # queued successor takes over and re-registers (its leases requeue).
+        run: |
+          stats=$(curl -fsS -m 30 -H "Authorization: Bearer $QUEUE_TOKEN" "$QUEUE_URL/stats") \
+            || { echo "queue unreachable"; exit 0; }
+          now=$(date +%s)
+          for id in $(gh run list --workflow recon.yml --status in_progress \
+              --json databaseId,startedAt \
+              --jq '.[] | select((now - (.startedAt | fromdateiso8601)) > 3600) | .databaseId'); do
+            seen=$(jq -r --arg w "gha-$id" '[.workers[] | select(.worker==$w) | .last_seen] | max // 0' <<<"$stats")
+            age=$(( now - seen ))
+            echo "run $id: worker last seen ${age}s ago"
+            if [ "$age" -gt 3600 ]; then
+              echo "cancelling wedged run $id"
+              gh run cancel "$id" || true
+            fi
+          done
+
+      - name: Ensure a recon run is running or queued
+        run: bash recon/ops/ensure-recon.sh
+
+      - name: Scope webhook
+        # Ask the scope Lambda to diff programs bbwatch touched recently.
+        # Optional: needs vars.SCOPE_URL and secrets.SCOPE_SECRET.
+        if: ${{ vars.SCOPE_URL != '' }}
+        env:
+          SCOPE_URL: ${{ vars.SCOPE_URL }}
+          SCOPE_SECRET: ${{ secrets.SCOPE_SECRET }}
+        run: |
+          since=$(date -u -d '-20 min' +%Y-%m-%dT%H:%M:%SZ)
+          body="{\"since\":\"$since\"}"
+          ts=$(date +%s)
+          sig=$(printf '%s.%s' "$ts" "$body" | openssl dgst -sha256 -hmac "$SCOPE_SECRET" -r | cut -d' ' -f1)
+          curl -fsS -m 60 -H "Content-Type: application/json" \
+            -H "X-Timestamp: $ts" -H "X-Signature: $sig" -d "$body" "$SCOPE_URL" \
+            | head -c 2000 || echo "scope webhook failed"
