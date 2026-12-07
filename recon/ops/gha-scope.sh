@@ -11,7 +11,8 @@ mkdir -p state/bbwatch
 case "$action" in
   restore)
     if git fetch -q --depth=1 origin "$BRANCH" 2>/dev/null; then
-      for f in $(git ls-tree --name-only FETCH_HEAD | grep -E '^(catalog\.json|scope-[0-9]+\.json)$'); do
+      # --full-tree: the workflow runs this from recon/, and ls-tree is cwd-relative
+      for f in $(git ls-tree --full-tree --name-only FETCH_HEAD | grep -E '^(catalog\.json|scope-[0-9]+\.json)$'); do
         git show "FETCH_HEAD:$f" > "state/bbwatch/$f"
       done
       echo "scope cache: $(ls state/bbwatch | wc -l) files"

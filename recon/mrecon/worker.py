@@ -307,12 +307,24 @@ def install_signals(worker):
 
 
 def local_scope_from(store=None, scope_dir=None):
-    # local scope = second opinion next to the queue's: bounty programs only
-    if scope_dir and os.path.isdir(scope_dir):
-        return ScopeIndex.from_bbwatch_state(scope_dir, bounty_only=DIST_BOUNTY_ONLY)
+    """Local scope = second opinion next to the queue's (bounty programs
+    only). A requested local scope that comes up empty is an error, not
+    "deny all": every claimed unit would be cancelled, and cancelled units
+    are never retried."""
+    if scope_dir:
+        idx = (ScopeIndex.from_bbwatch_state(scope_dir, bounty_only=DIST_BOUNTY_ONLY)
+               if os.path.isdir(scope_dir) else None)
+        if idx is None or not idx.programs():
+            raise SystemExit(f"--scope-dir {scope_dir}: no bounty scope loaded "
+                             "(missing catalog.json/scope-*.json); refusing to run")
+        return idx
     if store is not None:
-        return ScopeIndex.from_store(store, statuses=DIST_STATUSES,
-                                     bounty_only=DIST_BOUNTY_ONLY)
+        idx = ScopeIndex.from_store(store, statuses=DIST_STATUSES,
+                                    bounty_only=DIST_BOUNTY_ONLY)
+        if not idx.programs():
+            raise SystemExit("--db-scope: local DB has no open bounty scope; "
+                             "refusing to run")
+        return idx
     return None
 
 
