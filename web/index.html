@@ -248,6 +248,35 @@ body.locked{overflow:hidden}
 .rbar i{display:block;height:100%;background:var(--accent)}
 .lt{display:inline-block;font-size:11px;padding:1px 6px;border-radius:5px;margin:1px 2px 1px 0;background:var(--accent-weak);color:var(--text);white-space:nowrap}
 .lt.hot{background:rgba(192,58,51,.14)}
+/* recon program page: a full page over the app (Notion-like), not the drawer */
+.rpage{position:fixed;inset:0;z-index:40;background:var(--bg);overflow-y:auto;display:none}
+.rpage.open{display:block}
+.rp-in{max-width:1120px;margin:0 auto;padding:0 32px 96px}
+.rp-bar{position:sticky;top:0;z-index:2;background:var(--bg);display:flex;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}
+.rp-bar .crumb{font-size:13px;color:var(--dim);flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rp-bar .crumb b{color:var(--text);font-weight:600}
+.rp-btn{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:8px;padding:5px 11px;font-size:13px;cursor:pointer;white-space:nowrap;text-decoration:none}
+.rp-btn:hover{border-color:var(--line-2)}
+.rp-title{font-size:34px;line-height:1.15;font-weight:720;letter-spacing:-.02em;margin:30px 0 4px}
+.rp-props{display:grid;grid-template-columns:170px 1fr;gap:7px 18px;font-size:14px;margin:18px 0 8px;padding-bottom:18px;border-bottom:1px solid var(--line)}
+.rp-props>span{color:var(--dim)} .rp-props>b{font-weight:500;min-width:0;overflow-wrap:anywhere}
+.rp-sec{margin:34px 0 0}
+.rp-sec>h2{font-size:19px;font-weight:680;margin:0 0 3px;letter-spacing:-.01em}
+.rp-sec>.sub{margin:0 0 12px;font-size:13px;color:var(--dim)}
+.rp-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.rp-tiles .stat{cursor:default}
+.rp-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:14px}
+.bars{display:grid;grid-template-columns:minmax(96px,max-content) minmax(80px,1fr) max-content;gap:6px 12px;align-items:center;font-size:13px}
+.bars .l{color:var(--dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:220px}
+.bars .b{height:12px;background:var(--panel-2);border-radius:4px;overflow:hidden}
+.bars .b i{display:block;height:100%;background:var(--accent);border-radius:0 4px 4px 0;min-width:2px}
+.bars .v{font-variant-numeric:tabular-nums;text-align:right;color:var(--text)}
+.bars .v em{font-style:normal;color:var(--faint);margin-left:6px}
+.rp-tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 10px}
+.rp-tools select{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:8px;padding:5px 8px;font-size:13px}
+.rp-empty{color:var(--faint);font-size:13px;padding:10px 0}
+th.sort{cursor:pointer;user-select:none} th.sort:hover{color:var(--text)}
+@media (max-width:640px){.rp-in{padding:0 14px 80px}.rp-props{grid-template-columns:120px 1fr}.rp-title{font-size:26px}}
 .rsec{margin-top:18px} .rsec h4{font-size:12.5px;margin:0 0 8px;color:var(--dim);text-transform:uppercase;letter-spacing:.04em}
 .rform{display:grid;gap:8px;max-width:560px} .rform input{padding:8px 10px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);color:var(--text);font:inherit}
 .rform button{justify-self:start}
@@ -280,6 +309,7 @@ body.locked{overflow:hidden}
   <a href="https://github.com/atharva80/bbwatch" rel="noopener">Source</a>
 </footer>
 <div class="toast" id="toast"></div>
+<div class="rpage" id="rpage" role="dialog" aria-modal="true" aria-labelledby="rp-title" aria-hidden="true"></div>
 <div class="d-bg" id="dbg"></div>
 <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="d-title" aria-hidden="true">
   <button class="iconbtn d-close" id="dclose" aria-label="Close">
@@ -1254,7 +1284,7 @@ function viewRecon(){
       ${chipRow("rc-plat", Object.keys(platCounts).sort(), s.plat, platCounts, k => platChip(k))}</div>
     <div class="tablewrap"><table><thead><tr><th>Program</th><th class="num">Scope</th><th class="num">Subdomains</th><th>Resolve</th>
       <th class="num">Live</th><th class="num">URLs</th><th>Leads</th><th>Probed</th><th>DNS</th><th>Enum</th></tr></thead><tbody>
-    ${rows.slice(0, s.shown).map(p => `<tr><td>${platChip(p.platform)} ${BY_ID.has(p.id) ? `<button class="namebtn" data-open="${esc(p.id)}">${esc(p.name)}</button>` : esc(p.name)}${p.workspace ? ` <span class="lt" title="recon from ${esc(p.workspace.dirs.join(", "))}${p.recon_source === "workspace" ? " (not in the recon queue)" : ""}">BB</span>` : ""}</td>
+    ${rows.slice(0, s.shown).map(p => `<tr><td>${platChip(p.platform)} <button class="namebtn" data-rp="${esc(p.id)}">${esc(p.name)}</button>${p.workspace ? ` <span class="lt" title="recon from ${esc(p.workspace.dirs.join(", "))}${p.recon_source === "workspace" ? " (not in the recon queue)" : ""}">BB</span>` : ""}</td>
       <td class="num sub">${num(p.scope.hosts)}h · ${num(p.scope.wildcards)}w</td><td class="num">${num(p.subdomains)}</td>
       <td><div class="rbar" title="${p.resolved} resolve / ${p.unresolved} don't / ${p.dns_pending} unchecked"><i style="width:${pct(p.resolved, p.subdomains)}%"></i></div></td>
       <td class="num"><b>${num(p.live)}</b></td><td class="num">${num(p.urls)}</td><td>${leadBadges(p.leads)}</td>
@@ -1266,7 +1296,9 @@ function viewRecon(){
     wireChips(v, "rc-plat", s, "plat", viewRecon);
     const more = $("#rc-more"); if (more) more.onclick = () => { s.shown += 100; viewRecon(); };
     $("#rc-forget").onclick = e => { e.preventDefault(); localStorage.removeItem("recon.tok"); RC.tok = ""; RC.sum = null; viewRecon(); };
-    v.querySelectorAll("[data-open]").forEach(b => b.onclick = () => openPanel(b.dataset.open));
+    v.querySelectorAll("[data-rp]").forEach(b => b.onclick = () => openRecon(b.dataset.rp));
+    // a #recon?rp=<id> link opened directly
+    const pend = rpFromHash(); if (pend && pend !== RP.id) openRecon(pend, false);
   });
 }
 async function reconProgram(id){
@@ -1317,6 +1349,195 @@ panelBody = function(r){
     $("#dbody").insertAdjacentHTML("afterbegin", reconSection(p));
   });
 };
+
+/* ---------- Recon program page (full page, opened from the Recon tab) ----------
+   #recon?rp=<program id>: linkable, Back / Esc / × close it. Everything here is
+   rendered from the per-program file the laptop publishes (recon/p-*.json). */
+let RP = {id: null, data: null, row: null, hq: "", hst: "all", htech: "", hsort: "status", lt: "all"};
+const FRESH_DAYS = {dns: 3, probe: 7, crawl: 7, enum: 7, passive: 7, workspace: 30};
+function rpHash(id){
+  history.pushState(null, "", "#recon" + (id ? "?rp=" + encodeURIComponent(id) : ""));
+}
+function barList(items, denom, opts = {}){
+  const max = Math.max(1, ...items.map(x => x.n || 0));
+  if (!items.length) return `<div class="rp-empty">${opts.empty || "No data yet."}</div>`;
+  return `<div class="bars">${items.map(x => {
+    const share = denom ? pct(x.n, denom) : null;
+    const tip = `${x.label}: ${num(x.n)}${share !== null ? ` (${share}% of ${opts.of || "total"})` : ""}${x.title ? " · " + x.title : ""}`;
+    return `<span class="l" title="${esc(tip)}">${esc(x.label)}</span>
+      <div class="b" title="${esc(tip)}"><i style="width:${Math.max(0.5, 100 * (x.n || 0) / max)}%"></i></div>
+      <span class="v">${num(x.n)}${share !== null ? `<em>${share}%</em>` : ""}</span>`;
+  }).join("")}</div>`;
+}
+function freshDot(kind, iso){
+  if (!iso) return `<i class="dot bad"></i>`;
+  const days = (now - isoT(iso)) / 86400, lim = FRESH_DAYS[kind] || 7;
+  return `<i class="dot ${days <= lim ? "ok" : days <= lim * 3 ? "warn" : "bad"}"></i>`;
+}
+function rpHostsRows(){
+  const F = RP.data, ws = words(RP.hq);
+  let hs = (F.hosts || []).filter(h => (RP.hst === "all" || `${String(h.status || "")[0]}xx` === RP.hst)
+    && (!RP.htech || (h.tech || "").split(",").map(t => t.trim()).includes(RP.htech))
+    && (!ws.length || hit(`${h.host} ${h.title || ""} ${h.tech || ""} ${h.server || ""}`.toLowerCase(), ws)));
+  const key = {status: h => [h.status === 200 ? 0 : 1, h.status || 999, h.host],
+    host: h => [h.host], urls: h => [-(h.urls || 0), h.host], probed: h => [-isoT(h.probed), h.host]}[RP.hsort] || (h => [h.host]);
+  hs = hs.map(h => [key(h), h]).sort((a, b) => { for (let i = 0; i < a[0].length; i++) { if (a[0][i] < b[0][i]) return -1; if (a[0][i] > b[0][i]) return 1; } return 0; }).map(x => x[1]);
+  return hs;
+}
+function rpHostsTable(){
+  const hs = rpHostsRows(), F = RP.data;
+  return `<div class="sub" style="margin:0 0 8px">${num(hs.length)} shown · the file carries the top ${num((F.hosts || []).length)} of ${num(RP.row.live)} live hosts</div>
+  ${hs.length ? `<div class="tablewrap"><table><thead><tr><th class="sort" data-hs="host">Host</th><th class="num sort" data-hs="status">Status</th><th>Title</th><th>Tech</th><th>Server</th><th class="num sort" data-hs="urls">URLs</th><th class="sort" data-hs="probed">Probed</th></tr></thead><tbody>
+  ${hs.map(h => `<tr><td class="mono">${safeUrl(h.url) ? `<a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc(h.host)}</a>` : esc(h.host)}${h.source === "workspace" ? ' <span class="lt" title="from a ~/BB workspace scan">BB</span>' : ""}</td>
+    <td class="num">${h.status || ""}</td><td class="sub" style="max-width:280px;overflow-wrap:anywhere">${esc(h.title || "")}</td>
+    <td class="sub" style="max-width:220px">${(h.tech || "").split(",").filter(t => t.trim()).map(t => `<span class="lt">${esc(t.trim())}</span>`).join("")}</td>
+    <td class="sub">${esc(h.server || "")}</td><td class="num">${num(h.urls)}</td><td class="nw sub">${h.probed ? ago(isoT(h.probed)) : "—"}</td></tr>`).join("")}
+  </tbody></table></div>` : `<div class="rp-empty">No live host matches these filters.</div>`}`;
+}
+function rpLeadsTable(){
+  const L = (RP.data.lead_list || []).filter(l => RP.lt === "all" || l.type === RP.lt);
+  return L.length ? `<div class="tablewrap"><table style="table-layout:fixed"><thead><tr><th style="width:110px">Type</th><th>URL · parameter</th><th style="width:90px">Severity</th><th style="width:90px">Validated</th><th style="width:96px">First seen</th></tr></thead><tbody>
+  ${L.map(l => `<tr><td><span class="lt${HOT.has(l.type) ? " hot" : ""}">${esc(l.type)}</span></td>
+    <td class="mono" style="overflow-wrap:anywhere">${esc(l.url || l.host)}${l.k ? `<div class="sub">${(l.url || "").includes(l.k) ? "param: " : ""}${esc(l.k)}</div>` : ""}</td>
+    <td class="sub">${esc(l.severity || "—")}</td><td>${l.validated ? '<b class="ok">✓ yes</b>' : '<span class="sub">no</span>'}</td><td class="nw sub">${l.first_seen ? ago(isoT(l.first_seen)) : "—"}</td></tr>`).join("")}
+  </tbody></table></div>` : `<div class="rp-empty">No leads${RP.lt !== "all" ? " of this type" : ""}.</div>`;
+}
+function rpRender(){
+  const el = $("#rpage"), F = RP.data, P = RP.row || F;
+  if (!F) return;
+  const S = (RC.sum && RC.sum.programs) || [], pos = S.findIndex(x => x.id === P.id) + 1;
+  const sc = P.scope || {}, L = P.last || {}, W = P.workspace, st = P.status || {};
+  const leadsN = Object.values(P.leads || {}).reduce((a, b) => a + b, 0);
+  const techTop = Object.entries(P.tech || {}).sort((a, b) => b[1] - a[1]);
+  const statusItems = ["2xx", "3xx", "4xx", "5xx", "none"].filter(k => st[k]).map(k => ({label: {"2xx": "2xx OK", "3xx": "3xx redirect", "4xx": "4xx client error", "5xx": "5xx server error", none: "no response"}[k], n: st[k]}));
+  const techOpts = [...new Set((F.hosts || []).flatMap(h => (h.tech || "").split(",").map(t => t.trim()).filter(Boolean)))].sort();
+  const bbw = BY_ID.has(P.id);
+  el.innerHTML = `<div class="rp-in">
+  <div class="rp-bar"><div class="crumb">Recon / ${platChip(P.platform)} <b>${esc(P.name)}</b></div>
+    ${bbw ? `<button class="rp-btn" id="rp-scope">Scope &amp; rewards</button>` : ""}
+    ${safeUrl(P.url) ? `<a class="rp-btn" href="${esc(P.url)}" target="_blank" rel="noopener noreferrer">Program page ↗</a>` : ""}
+    <button class="rp-btn" id="rp-close" aria-label="Close">✕ Close</button></div>
+  <h1 class="rp-title" id="rp-title">${esc(P.name)}</h1>
+  <div class="sub mono">${esc(P.id)}</div>
+  <div class="rp-props">
+    <span>Platform</span><b>${platChip(P.platform)}</b>
+    <span>Max reward</span><b>${P.max_reward ? "$" + num(P.max_reward) : "—"}</b>
+    <span>Last active</span><b>${P.active_at ? `${ago(isoT(P.active_at))} · ${esc(P.active_at.slice(0, 10))}` : "—"}</b>
+    <span>Recon order</span><b>${pos ? `#${num(pos)} of ${num(S.length)}` : "—"} <span class="sub">(platform, then most recently active)</span></b>
+    <span>Recon source</span><b>${P.recon_source === "workspace" ? `<span class="lt">BB</span> your workspace only (not in the recon queue)` : `recon queue${W ? ` + <span class="lt">BB</span> workspace` : ""}`}</b>
+    <span>Data published</span><b>${F.generated ? `${ago(isoT(F.generated))} · ${esc(F.generated.replace("T", " ").slice(0, 16))} UTC` : "—"}</b>
+  </div>
+
+  <div class="rp-sec"><h2>At a glance</h2><div class="rp-tiles stats" style="margin:8px 0 0">${[
+    ["Scope", `${num(sc.hosts)}h · ${num(sc.wildcards)}w`, `${num(sc.excluded)} excluded`],
+    ["Subdomains", num(P.subdomains), `${num(P.dns_pending)} not resolved yet`],
+    ["Resolve", `${pct(P.resolved, P.resolved + P.unresolved)}%`, `${num(P.resolved)} of ${num(P.resolved + P.unresolved)} checked`],
+    ["Probed", num(P.probed), `${pct(P.probed, P.subdomains)}% of subdomains`],
+    ["Live hosts", num(P.live), `${pct(P.live, P.probed)}% of probed`],
+    ["Crawled", num(P.crawled), `${pct(P.crawled, P.live)}% of live`],
+    ["URLs", num(P.urls), P.crawled ? `${num(Math.round(P.urls / Math.max(1, P.crawled)))} per crawled host` : "—"],
+    ["Leads", num(leadsN), `${num(P.validated)} validated`]]
+    .map(([l, n, e]) => `<div class="stat"><b>${n}</b><span>${l}</span><em>${e}</em></div>`).join("")}</div></div>
+
+  <div class="rp-sec"><h2>Coverage</h2><p class="sub">How far each subdomain got through the pipeline (share of all subdomains).</p>
+    ${barList([{label: "Subdomains", n: P.subdomains}, {label: "Resolved", n: P.resolved}, {label: "Probed", n: P.probed},
+      {label: "Live", n: P.live}, {label: "Crawled", n: P.crawled}], P.subdomains, {of: "subdomains"})}</div>
+
+  <div class="rp-cols" style="margin-top:22px">
+    <div class="rcard"><h3>DNS</h3>${barList([{label: "Resolve", n: P.resolved}, {label: "Don't resolve", n: P.unresolved}, {label: "Not checked", n: P.dns_pending}], P.subdomains, {of: "subdomains"})}</div>
+    <div class="rcard"><h3>HTTP responses (probed hosts)</h3>${barList(statusItems, P.probed, {of: "probed", empty: "Not probed yet."})}</div>
+  </div>
+
+  <div class="rp-sec"><h2>Stack</h2><p class="sub">Technologies seen on live hosts (top 15).</p>
+    <div class="rp-cols"><div class="rcard"><h3>Technologies</h3>${barList(techTop.map(([k, n]) => ({label: k, n})), P.live, {of: "live hosts", empty: "No technology fingerprinted yet."})}</div>
+    <div class="rcard"><h3>WAF / CDN</h3>${barList(Object.entries(P.waf || {}).map(([k, n]) => ({label: k, n})), P.live, {of: "live hosts", empty: "No WAF detected."})}</div></div></div>
+
+  <div class="rp-sec"><h2>Freshness</h2><p class="sub">Last time each stage ran for this program (green: within its refresh window).</p>
+    <div class="tablewrap"><table><thead><tr><th>Stage</th><th>What it does</th><th>Last run</th><th></th></tr></thead><tbody>
+    ${[["enum", "subdomain enumeration of the wildcards"], ["passive", "passive sources (certs, archives)"], ["dns", "resolve every subdomain"],
+       ["probe", "HTTP probe: status, title, tech"], ["crawl", "crawl live hosts for URLs"], ...(W ? [["workspace", "your ~/BB recon files"]] : [])]
+      .map(([k, d]) => `<tr><td>${freshDot(k, L[k])}<b>${k}</b></td><td class="sub">${d}</td><td class="nw">${L[k] ? esc(L[k].replace("T", " ").slice(0, 16)) + " UTC" : "never"}</td><td class="nw sub">${L[k] ? ago(isoT(L[k])) : ""}</td></tr>`).join("")}
+    </tbody></table></div></div>
+
+  ${W ? `<div class="rp-sec"><h2><span class="lt">BB</span> Workspace recon</h2><p class="sub">Recon files found in your hunting folders (counts and live hosts only).</p>
+    <div class="rcard"><div class="kv">
+    <span>Folders</span><b class="mono">${W.dirs.map(esc).join("<br>")}</b>
+    <span>Last activity</span><b>${W.last_activity ? `${ago(isoT(W.last_activity))} · ${esc(W.last_activity.slice(0, 10))}` : "—"}</b>
+    <span>In-scope hosts</span><b>${num(W.subdomains)}</b><span>Not found by the queue</span><b>${num(W.added_hosts)}</b>
+    <span>Live (httpx)</span><b>${num(W.live)}</b><span>Matched by</span><b>${W.how.map(esc).join(", ")}</b></div></div></div>` : ""}
+
+  <div class="rp-sec"><h2>Scope</h2><p class="sub">${num(sc.hosts)} host assets · ${num(sc.wildcards)} wildcards · ${num(sc.excluded)} excluded</p>
+    ${(F.wildcards || []).length ? `<div class="tablewrap"><table><thead><tr><th>Wildcard</th><th>Last enumerated</th><th class="num">Subdomains found</th></tr></thead><tbody>
+    ${F.wildcards.map(w => `<tr><td class="mono">${esc(w.pattern)}</td><td class="sub">${w.last_enum ? ago(isoT(w.last_enum)) : "never"}</td><td class="num">${num(w.found)}</td></tr>`).join("")}</tbody></table></div>` : `<div class="rp-empty">No wildcard in scope.</div>`}</div>
+
+  <div class="rp-sec"><h2>Leads · ${num(leadsN)}</h2><p class="sub">Candidate issues from passive analysis and checks (${num(P.validated)} validated by marker reflection / redirect host).</p>
+    <div class="chips" id="rp-lt" style="margin-bottom:10px">${[["all", leadsN], ...Object.entries(P.leads || {}).sort((a, b) => b[1] - a[1])].map(([k, n]) =>
+      `<button class="chip" data-lt="${esc(k)}" aria-pressed="${RP.lt === k}">${esc(k)} <span class="c">${num(n)}</span></button>`).join("")}</div>
+    <div id="rp-leads">${rpLeadsTable()}</div></div>
+
+  <div class="rp-sec"><h2>Live hosts · ${num(P.live)}</h2>
+    <div class="rp-tools">${searchBox("rp-hq", RP.hq, "Search host, title, tech")}
+      <select id="rp-hst">${[["all", "Any status"], ["2xx", "2xx"], ["3xx", "3xx"], ["4xx", "4xx"], ["5xx", "5xx"]].map(([k, l]) => `<option value="${k}"${RP.hst === k ? " selected" : ""}>${l}</option>`).join("")}</select>
+      <select id="rp-htech"><option value="">Any tech</option>${techOpts.map(t => `<option${RP.htech === t ? " selected" : ""}>${esc(t)}</option>`).join("")}</select></div>
+    <div id="rp-hosts">${rpHostsTable()}</div></div>
+  </div>`;
+  const hostsWire = () => $("#rp-hosts").querySelectorAll("th[data-hs]").forEach(th => th.onclick = () => { RP.hsort = th.dataset.hs; $("#rp-hosts").innerHTML = rpHostsTable(); hostsWire(); });
+  hostsWire();
+  $("#rp-hq").oninput = e => { RP.hq = e.target.value; $("#rp-hosts").innerHTML = rpHostsTable(); hostsWire(); };
+  $("#rp-hst").onchange = e => { RP.hst = e.target.value; $("#rp-hosts").innerHTML = rpHostsTable(); hostsWire(); };
+  $("#rp-htech").onchange = e => { RP.htech = e.target.value; $("#rp-hosts").innerHTML = rpHostsTable(); hostsWire(); };
+  $("#rp-lt").querySelectorAll("[data-lt]").forEach(b => b.onclick = () => {
+    RP.lt = b.dataset.lt; $("#rp-leads").innerHTML = rpLeadsTable();
+    $("#rp-lt").querySelectorAll("[data-lt]").forEach(x => x.setAttribute("aria-pressed", x.dataset.lt === RP.lt));
+  });
+  $("#rp-close").onclick = () => closeRecon();
+  const sb = $("#rp-scope"); if (sb) sb.onclick = () => { closeRecon(); openPanel(P.id); };
+}
+async function openRecon(id, push = true){
+  if (!RC.base || !RC.tok) return;
+  RP = {id, data: null, row: null, hq: "", hst: "all", htech: "", hsort: "status", lt: "all"};
+  const el = $("#rpage");
+  el.classList.add("open"); el.setAttribute("aria-hidden", "false"); document.body.classList.add("locked");
+  el.innerHTML = `<div class="rp-in"><div class="rp-bar"><div class="crumb">Recon / loading…</div><button class="rp-btn" id="rp-close">✕ Close</button></div>
+    <div class="skel" style="height:44px;margin-top:30px;max-width:420px"></div><div class="skel" style="height:140px;margin-top:18px"></div><div class="skel" style="height:260px;margin-top:18px"></div></div>`;
+  $("#rp-close").onclick = () => closeRecon();
+  el.scrollTop = 0;
+  if (push) rpHash(id);
+  await reconLoad(false);
+  const row = ((RC.sum && RC.sum.programs) || []).find(p => p.id === id);
+  const data = row ? await reconProgram(id) : null;
+  if (RP.id !== id) return;
+  if (!row || !data || data.none) {
+    el.querySelector(".rp-in").insertAdjacentHTML("beforeend", `<div class="rp-empty" style="margin-top:20px">No recon data for ${esc(id)}.</div>`);
+    return;
+  }
+  RP.row = row; RP.data = data;
+  rpRender();
+  $("#rp-close").focus({preventScroll: true});
+}
+function closeRecon(push = true){
+  if (!RP.id) return;
+  RP.id = null;
+  const el = $("#rpage");
+  el.classList.remove("open"); el.setAttribute("aria-hidden", "true"); el.innerHTML = "";
+  if (!PANEL.id) document.body.classList.remove("locked");
+  if (push) rpHash(null);
+}
+function rpFromHash(){
+  const [v, qs] = location.hash.slice(1).split("?");
+  return v === "recon" ? new URLSearchParams(qs || "").get("rp") : null;
+}
+addEventListener("hashchange", () => {
+  const id = rpFromHash();
+  if (id && id !== RP.id) openRecon(id, false);
+  else if (!id && RP.id) closeRecon(false);
+});
+addEventListener("popstate", () => {
+  const id = rpFromHash();
+  if (id && id !== RP.id) openRecon(id, false);
+  else if (!id && RP.id) closeRecon(false);
+});
+addEventListener("keydown", e => { if (e.key === "Escape" && RP.id && !PANEL.id) closeRecon(); }, true);
 
 (async function boot(){
   const v0 = fromHash();
