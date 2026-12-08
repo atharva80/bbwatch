@@ -418,6 +418,25 @@ def cmd_coordinate(args):
     return 0
 
 
+def cmd_workspaces(args):
+    """Scan ~/BB + ~/massxss/recon workspaces -> state/workspaces.json
+    (recon facts per program; publish merges them into the dashboard)."""
+    from . import workspaces as ws
+    store = _store(args)
+    root = os.path.dirname(os.path.abspath(store.path))
+    data = ws.build(store, progress=(lambda d, p, h: print(f"  {d} -> {p or '-'} ({h})",
+                                                         flush=True)) if args.verbose else None)
+    path = ws.save(data, os.path.join(root, "state"))
+    mapped = [r for r in data["report"] if r["program"]]
+    print(json.dumps({"saved": path, "build_s": data["build_s"],
+                      "workspaces": len(data["report"]), "mapped": len(mapped),
+                      "programs": len(data["programs"]),
+                      "subdomains": sum(p["subdomains"] for p in data["programs"].values()),
+                      "live": sum(p["live"] for p in data["programs"].values())}, indent=1))
+    store.close()
+    return 0
+
+
 def cmd_publish(args):
     from . import publish as pub
     if not args.queue:
@@ -670,6 +689,11 @@ def build_parser():
     _queue_args(s)
     s.add_argument("--infra-only", action="store_true")
     s.set_defaults(func=cmd_publish)
+
+    s = sub.add_parser("workspaces", help="attribute ~/BB workspace recon to programs "
+                       "(state/workspaces.json, merged into the dashboard)")
+    s.add_argument("-v", "--verbose", action="store_true")
+    s.set_defaults(func=cmd_workspaces)
 
     s = sub.add_parser("pipeline", help="program-scoped recon -> surface -> leads -> POCs")
     s.add_argument("--programs", default="", help="comma-separated ids/names")

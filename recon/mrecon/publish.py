@@ -47,6 +47,44 @@ def _status_class(st):
     return f"{int(st) // 100}xx"
 
 
+def _merge_workspaces(store, P, blank):
+    """Recon from the hunting workspaces (~/BB, state/workspaces.json, built
+    by `massrecon workspaces`): programs the queue never recon'd get rows of
+    their own; recon'd programs get the workspace's extra in-scope hosts.
+    Display only: nothing here enqueues work."""
+    from . import workspaces as wsmod
+    data = wsmod.load(os.path.join(os.path.dirname(os.path.abspath(store.path)), "state"))
+    if not data:
+        return
+    for pid, w in (data.get("programs") or {}).items():
+        new = pid not in P
+        if new:
+            P[pid] = blank(pid)
+            P[pid]["recon_source"] = "workspace"
+        p = P[pid]
+        extra = [h for h in w.get("all_hosts", ()) if h not in p["_seen"]]
+        extra_live = [h for h in w.get("live_all", ()) if h not in p["_live"]]
+        p["subdomains"] += len(extra)
+        p["live"] += len(extra_live)
+        p["probed"] += len(extra_live)
+        p["_seen"].update(extra)
+        p["_live"].update(extra_live)
+        if new:
+            p["urls"] = w.get("urls", 0)
+            p["status"].update(w.get("status") or {})
+            p["tech"].update(w.get("tech") or {})
+        have = {h["host"] for h in p["_hosts"]}
+        for r in w.get("hosts_list", ()):
+            if r["host"] not in have and len(p["_hosts"]) < MAX_HOSTS * 4:
+                p["_hosts"].append(dict(r, probed=w.get("last_activity"), urls=0,
+                                        source="workspace"))
+        p["workspace"] = {"dirs": w.get("dirs", []), "how": w.get("how", []),
+                          "last_activity": w.get("last_activity"),
+                          "subdomains": w.get("subdomains", 0), "live": w.get("live", 0),
+                          "added_hosts": len(extra)}
+        p["last"]["workspace"] = w.get("last_activity")
+
+
 def build(store):
     """-> (summary dict, {filename: program dict})"""
     t0 = time.time()
@@ -72,7 +110,7 @@ def build(store):
             "last": {"dns": None, "probe": None, "crawl": None, "enum": None,
                      "passive": None},
             "leads": collections.Counter(), "validated": 0,
-            "_hosts": [], "_wild": [], "_leads": [],
+            "_hosts": [], "_wild": [], "_leads": [], "_seen": set(), "_live": set(),
         }
 
     P = {pid: blank(pid) for pid in pids}
@@ -104,6 +142,7 @@ def build(store):
         n_urls = url_counts.get(r["host"], 0)
         for pid in progs:
             p = P[pid]
+            p["_seen"].add(r["host"])
             p["subdomains"] += 1
             if r["resolved"] == 1:
                 p["resolved"] += 1
@@ -123,6 +162,7 @@ def build(store):
             L["crawl"] = _later(L["crawl"], r["last_crawl"])
             if is_live:
                 p["live"] += 1
+                p["_live"].add(r["host"])
                 for t in (r["tech"] or "").split(","):
                     t = t.strip()
                     if t:
@@ -166,9 +206,13 @@ def build(store):
             p["_leads"].append({k: r[k] for k in ("type", "host", "k", "url", "severity",
                                                    "validated", "evidence", "first_seen")})
 
+    _merge_workspaces(store, P, blank)
+
     files, rows = {}, []
     totals = collections.Counter()
     for pid, p in P.items():
+        p.pop("_seen", None)
+        p.pop("_live", None)
         hosts = sorted(p.pop("_hosts"), key=lambda h: (
             0 if h["status"] == 200 else 1, -(h["urls"] or 0), h["host"]))[:MAX_HOSTS]
         wild = sorted(p.pop("_wild"), key=lambda w: w["pattern"])
@@ -187,6 +231,10 @@ def build(store):
         totals["leads"] += sum(p["leads"].values())
         totals["programs"] += 1
         totals["programs_with_live"] += 1 if p["live"] else 0
+        if p.get("workspace"):
+            totals["programs_with_workspace"] += 1
+            if p.get("recon_source") == "workspace":
+                totals["programs_workspace_only"] += 1
     rows.sort(key=lambda p: (-p["rank"], -p["live"], p["id"]))
     summary = {
         "generated": now_iso(), "build_s": round(time.time() - t0, 1),

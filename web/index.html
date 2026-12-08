@@ -1225,7 +1225,8 @@ function reconRows(){
   let rows = (RC.sum.programs || []).filter(p => (!plats.size || plats.has(p.platform)) &&
     (!ws.length || hit((p.id + " " + p.name).toLowerCase(), ws)));
   const key = {rank: p => -p.rank * 1e7 - p.live, live: p => -p.live, subdomains: p => -p.subdomains, urls: p => -p.urls,
-    leads: p => -Object.values(p.leads || {}).reduce((a, b) => a + b, 0), fresh: p => -isoT(p.last.probe), stale: p => isoT(p.last.probe) || 0};
+    leads: p => -Object.values(p.leads || {}).reduce((a, b) => a + b, 0), fresh: p => -isoT(p.last.probe), stale: p => isoT(p.last.probe) || 0,
+    workspace: p => p.workspace ? -1e9 - p.workspace.subdomains : -p.rank * 1e-3};
   const f = key[s.sort] || key.rank;
   return rows.sort((a, b) => f(a) - f(b));
 }
@@ -1239,7 +1240,7 @@ function viewRecon(){
     const S = RC.sum || {programs: [], totals: {}}, T = S.totals || {}, s = RC.st, rows = RC.sum ? reconRows() : [];
     const platCounts = countBy(S.programs || [], p => p.platform);
     v.innerHTML = `<div class="toolbar"><div class="row"><span class="count" style="margin-left:0">
-      Recon of ${num(T.programs)} bounty programs on HackerOne, YesWeHack, Intigriti and Bugcrowd · data ${S.generated ? ago(isoT(S.generated)) : "not published yet"}
+      Recon of ${num(T.programs)} programs: the queue's bounty programs on HackerOne, YesWeHack, Intigriti and Bugcrowd${T.programs_with_workspace ? `, plus <span class="lt">BB</span> recon from your workspaces for ${num(T.programs_with_workspace)} (${num(T.programs_workspace_only)} only there)` : ""} · data ${S.generated ? ago(isoT(S.generated)) : "not published yet"}
       ${RC.err ? ` · <span class="bad">${esc(RC.err)}</span>` : ""} · <a href="#" id="rc-forget">disconnect</a></span></div></div>
     ${infraCards()}
     <div class="stats" style="margin:0 0 12px">${[["Subdomains", T.subdomains, `${pct(T.resolved, T.resolved + T.unresolved)}% resolve · ${num(T.dns_pending)} unchecked`],
@@ -1248,16 +1249,16 @@ function viewRecon(){
       .map(([l, n, e]) => `<div class="stat"><b>${num(n)}</b><span>${l}</span><em>${e}</em></div>`).join("")}</div>
     <div class="toolbar"><div class="row">${searchBox("rc-q", s.q, "Search programs")}
       <select id="rc-sort">${[["rank", "Recon order"], ["live", "Most live hosts"], ["subdomains", "Most subdomains"], ["urls", "Most URLs"],
-        ["leads", "Most leads"], ["fresh", "Recently probed"], ["stale", "Least recently probed"]].map(([k, l]) => `<option value="${k}"${s.sort === k ? " selected" : ""}>${l}</option>`).join("")}</select>
+        ["leads", "Most leads"], ["fresh", "Recently probed"], ["stale", "Least recently probed"], ["workspace", "BB workspaces first"]].map(([k, l]) => `<option value="${k}"${s.sort === k ? " selected" : ""}>${l}</option>`).join("")}</select>
       <span class="count">${num(rows.length)} programs</span></div>
       ${chipRow("rc-plat", Object.keys(platCounts).sort(), s.plat, platCounts, k => platChip(k))}</div>
     <div class="tablewrap"><table><thead><tr><th>Program</th><th class="num">Scope</th><th class="num">Subdomains</th><th>Resolve</th>
       <th class="num">Live</th><th class="num">URLs</th><th>Leads</th><th>Probed</th><th>DNS</th><th>Enum</th></tr></thead><tbody>
-    ${rows.slice(0, s.shown).map(p => `<tr><td>${platChip(p.platform)} ${BY_ID.has(p.id) ? `<button class="namebtn" data-open="${esc(p.id)}">${esc(p.name)}</button>` : esc(p.name)}</td>
+    ${rows.slice(0, s.shown).map(p => `<tr><td>${platChip(p.platform)} ${BY_ID.has(p.id) ? `<button class="namebtn" data-open="${esc(p.id)}">${esc(p.name)}</button>` : esc(p.name)}${p.workspace ? ` <span class="lt" title="recon from ${esc(p.workspace.dirs.join(", "))}${p.recon_source === "workspace" ? " (not in the recon queue)" : ""}">BB</span>` : ""}</td>
       <td class="num sub">${num(p.scope.hosts)}h · ${num(p.scope.wildcards)}w</td><td class="num">${num(p.subdomains)}</td>
       <td><div class="rbar" title="${p.resolved} resolve / ${p.unresolved} don't / ${p.dns_pending} unchecked"><i style="width:${pct(p.resolved, p.subdomains)}%"></i></div></td>
       <td class="num"><b>${num(p.live)}</b></td><td class="num">${num(p.urls)}</td><td>${leadBadges(p.leads)}</td>
-      <td class="nw sub">${p.last.probe ? ago(isoT(p.last.probe)) : "—"}</td><td class="nw sub">${p.last.dns ? ago(isoT(p.last.dns)) : "—"}</td>
+      <td class="nw sub">${p.last.probe || p.last.workspace ? ago(isoT(p.last.probe || p.last.workspace)) : "—"}</td><td class="nw sub">${p.last.dns ? ago(isoT(p.last.dns)) : "—"}</td>
       <td class="nw sub">${p.last.enum ? ago(isoT(p.last.enum)) : "—"}</td></tr>`).join("")}
     </tbody></table></div>${rows.length > s.shown ? `<button class="showmore" id="rc-more">Show 100 more · ${num(rows.length - s.shown)} left</button>` : ""}`;
     $("#rc-q").oninput = e => { s.q = e.target.value; s.shown = 100; viewRecon(); setTimeout(() => { const i = $("#rc-q"); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } }); };
@@ -1279,14 +1280,19 @@ async function reconProgram(id){
 }
 function reconSection(p){
   if (!p) return "";
-  if (p.none) return `<div class="rsec" id="d-recon"><h4>Recon</h4><p class="sub">Not recon'd: only bounty programs on HackerOne, YesWeHack, Intigriti and Bugcrowd are.</p></div>`;
-  const L = p.last || {}, st = p.status || {};
+  if (p.none) return `<div class="rsec" id="d-recon"><h4>Recon</h4><p class="sub">No recon: the queue only scans bounty programs on HackerOne, YesWeHack, Intigriti and Bugcrowd, and no ~/BB workspace maps to this program.</p></div>`;
+  const L = p.last || {}, st = p.status || {}, W = p.workspace;
   return `<div class="rsec" id="d-recon" style="margin-top:4px;padding-bottom:14px;border-bottom:1px solid var(--line)"><h4>Recon · updated ${ago(isoT(p.generated))}</h4>
   <div class="rgrid"><div class="rcard"><h3>Coverage</h3><div class="kv">
     <span>Subdomains</span><b>${num(p.subdomains)}</b><span>Resolve</span><b>${num(p.resolved)} (${num(p.unresolved)} don't, ${num(p.dns_pending)} unchecked)</b>
     <span>Probed</span><b>${num(p.probed)}</b><span>Live</span><b>${num(p.live)}</b><span>URLs</span><b>${num(p.urls)}</b>
     <span>HTTP</span><b>${Object.entries(st).map(([k, n]) => `${k} ${num(n)}`).join(" · ") || "—"}</b></div></div>
   <div class="rcard"><h3>Freshness</h3><div class="kv">${["enum", "dns", "probe", "crawl", "passive"].map(k => `<span>${k}</span><b>${L[k] ? ago(isoT(L[k])) : "never"}</b>`).join("")}</div></div>
+  ${W ? `<div class="rcard"><h3>BB workspace${p.recon_source === "workspace" ? " · only source" : ""}</h3><div class="kv">
+    <span>Folders</span><b class="mono" style="overflow-wrap:anywhere">${W.dirs.map(esc).join("<br>")}</b>
+    <span>Last activity</span><b>${W.last_activity ? ago(isoT(W.last_activity)) : "—"}</b>
+    <span>In-scope hosts</span><b>${num(W.subdomains)} (${num(W.added_hosts)} not found by the queue)</b>
+    <span>Live (httpx)</span><b>${num(W.live)}</b><span>Matched by</span><b class="sub">${W.how.map(esc).join(", ")}</b></div></div>` : ""}
   <div class="rcard"><h3>Stack</h3><div>${Object.entries(p.tech || {}).map(([k, n]) => `<span class="lt">${esc(k)} ${n}</span>`).join("") || "—"}</div>
     ${Object.keys(p.waf || {}).length ? `<div style="margin-top:6px" class="sub">WAF: ${Object.entries(p.waf).map(([k, n]) => `${esc(k)} ${n}`).join(", ")}</div>` : ""}</div></div>
   ${(p.lead_list || []).length ? `<h4 style="margin-top:12px">Leads · ${leadBadges(p.leads)}</h4><div class="tablewrap"><table style="table-layout:fixed"><thead><tr><th style="width:92px">Type</th><th>URL · param</th><th style="width:84px">Seen</th></tr></thead><tbody>
@@ -1294,7 +1300,7 @@ function reconSection(p){
     <td class="mono" style="overflow-wrap:anywhere">${esc(l.url || l.host)}${l.k && !(l.url || "").includes(l.k) ? `<div class="sub">${esc(l.k)}</div>` : l.k ? `<div class="sub">param: ${esc(l.k)}</div>` : ""}</td><td class="nw sub">${ago(isoT(l.first_seen))}</td></tr>`).join("")}</tbody></table></div>` : ""}
   ${(p.hosts || []).length ? `<h4 style="margin-top:12px">Live hosts · top ${p.hosts.length} of ${num(p.live)}</h4><div class="tablewrap"><table><thead><tr><th>Host</th><th class="num">Status</th><th>Title</th><th>Tech</th><th class="num">URLs</th></tr></thead><tbody>
     ${p.hosts.map(h => `<tr><td class="mono">${safeUrl(h.url) ? `<a href="${esc(h.url)}" target="_blank" rel="noopener noreferrer">${esc(h.host)}</a>` : esc(h.host)}</td><td class="num">${h.status || ""}</td>
-    <td class="sub" style="max-width:260px;overflow-wrap:anywhere">${esc(h.title)}</td><td class="sub">${esc(h.tech || "")}</td><td class="num">${num(h.urls)}</td></tr>`).join("")}</tbody></table></div>` : ""}
+    <td class="sub" style="max-width:260px;overflow-wrap:anywhere">${esc(h.title)}${h.source === "workspace" ? ' <span class="lt" title="from a ~/BB workspace scan">BB</span>' : ""}</td><td class="sub">${esc(h.tech || "")}</td><td class="num">${num(h.urls)}</td></tr>`).join("")}</tbody></table></div>` : ""}
   ${(p.wildcards || []).length ? `<h4 style="margin-top:12px">Wildcards · ${p.wildcards.length}</h4><div class="tablewrap"><table><thead><tr><th>Pattern</th><th>Last enum</th><th class="num">Found</th></tr></thead><tbody>
     ${p.wildcards.map(w => `<tr><td class="mono">${esc(w.pattern)}</td><td class="sub">${w.last_enum ? ago(isoT(w.last_enum)) : "never"}</td><td class="num">${num(w.found)}</td></tr>`).join("")}</tbody></table></div>` : ""}
   </div>`;
