@@ -284,17 +284,22 @@ class LocalQueue:
                  boot_id)).rowcount
         return {"ok": n == 1, "stale_boot": n == 0}
 
-    def offline(self, worker, boot_id, now=None):
-        """Clean shutdown: release every lease of this boot right away."""
+    def offline(self, worker, boot_id, unit_ids=None, now=None):
+        """Clean shutdown: release this boot's leases right away (only the
+        named ones when `unit_ids` is given, as the D1 Worker does)."""
         now = now or _now()
+        only = "" if unit_ids is None else (
+            " AND id IN (SELECT value FROM json_each(?))")
+        args = (now, worker, boot_id or "", boot_id or "")
+        if unit_ids is not None:
+            args += (json.dumps([str(u) for u in unit_ids]),)
         with self._tx() as db:
             n = db.execute(
                 "UPDATE units SET status='pending', lease_owner=NULL, "
                 "lease_boot=NULL, lease_until=NULL, not_before=0, "
                 "last_error='worker offline', updated_at=? "
                 "WHERE status='leased' AND lease_owner=? AND "
-                "(?='' OR lease_boot=?)",
-                (now, worker, boot_id or "", boot_id or "")).rowcount
+                "(?='' OR lease_boot=?)" + only, args).rowcount
             db.execute(
                 "UPDATE workers SET status='offline', last_seen=? "
                 "WHERE worker=? AND (?='' OR boot_id=?)",
@@ -666,7 +671,9 @@ class QueueClient:
                 body = exc.read()[:500]
                 if exc.code < 500:
                     raise QueueError(f"{method} {path}: HTTP {exc.code} {body!r}")
-                last = exc
+                # keep the server's reason (e.g. D1's daily-quota error): it
+                # is what the coordinator log and the dashboard show
+                last = f"HTTP {exc.code} {body.decode('utf-8', 'replace')[:300]}"
             except (urllib.error.URLError, OSError, TimeoutError) as exc:
                 last = exc
             time.sleep(1 + attempt * 2)
@@ -686,9 +693,11 @@ class QueueClient:
         return self._req("POST", "/worker/heartbeat", {
             "worker": worker, "boot_id": boot_id, "stats": stats or {}})
 
-    def offline(self, worker, boot_id):
-        return self._req("POST", "/worker/offline", {
-            "worker": worker, "boot_id": boot_id})
+    def offline(self, worker, boot_id, unit_ids=None):
+        body = {"worker": worker, "boot_id": boot_id}
+        if unit_ids is not None:       # lets the Worker release by key, no scan
+            body["unit_ids"] = [str(u) for u in unit_ids]
+        return self._req("POST", "/worker/offline", body)
 
     def result(self, unit_id, worker, status, counts=None, artifact=None,
                error=None):

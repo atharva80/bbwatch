@@ -40,6 +40,11 @@ DEFAULT_MIN_START = 20
 RESERVE = 10            # seconds kept back for upload + result
 LEASE_SEC = 900
 RENEW_EVERY = 300
+CLAIM_MAX = 8           # units per /claim call (the idle slots' share)
+IDLE_MAX = 120          # s: empty-queue backoff cap (poll, 2x, 4x, ... 120)
+# D1 free tier bills every row a claim reads: one claimer per process hands
+# a batch to the idle slots, and an empty queue is polled with backoff
+# instead of by every slot every `poll` seconds.
 OFFLINE_KINDS = ("lead", "export")   # no network to targets
 
 
@@ -129,6 +134,14 @@ class Worker:
         self.stats = {"claimed": 0, "done": 0, "failed": 0, "cancelled": 0,
                       "dropped_targets": 0}
         self.last_work = time.monotonic()
+        # shared claimer state (guarded by self.cv)
+        self.cv = threading.Condition(self.lock)
+        self.buffer = []          # claimed, not started yet (handed to idle slots)
+        self.waiting = 0          # slots waiting for a unit
+        self.claiming = False     # one /claim in flight per process
+        self.idle_until = 0.0     # empty queue: next claim not before this
+        self.empty_streak = 0
+        self.claim_calls = 0
 
     # -- time --------------------------------------------------------------
     def remaining(self):
@@ -148,6 +161,63 @@ class Worker:
     def _release_slot(self):
         with self.lock:
             self.claimed -= 1
+
+    def _idle_wait(self):
+        """Empty queue: back off poll, 2*poll, 4*poll ... IDLE_MAX (caller
+        holds self.cv)."""
+        self.empty_streak += 1
+        delay = min(IDLE_MAX, self.poll * (2 ** (self.empty_streak - 1)))
+        self.idle_until = time.monotonic() + max(1, min(delay, self.remaining()))
+
+    def _next_unit(self):
+        """A unit for this slot, or None (stop / idle exit / no more budget).
+        Idle slots queue up; one of them claims for all of them at once."""
+        with self.cv:
+            self.waiting += 1
+            try:
+                while True:
+                    if self.stop.is_set():
+                        return None
+                    if self.buffer:
+                        return self.buffer.pop(0)
+                    if self.idle_exit and self.empty_streak and \
+                            time.monotonic() - self.last_work > self.idle_exit:
+                        _log("idle: no work, exiting")
+                        self.stop.set()
+                        self.cv.notify_all()
+                        return None
+                    wait = self.idle_until - time.monotonic()
+                    if not self.claiming and wait <= 0:
+                        break
+                    self.cv.wait(timeout=max(0.2, min(wait, 5)) if wait > 0 else 5)
+                self.claiming = True
+                # every waiting slot already reserved its max_units budget in
+                # _can_start: claiming one unit per waiting slot stays inside it
+                want = max(1, min(self.waiting, CLAIM_MAX))
+            finally:
+                self.waiting -= 1
+        units, error = [], None
+        try:
+            self.claim_calls += 1
+            units = self.q.claim(self.worker, self.kinds, want, self.lease_sec,
+                                 boot_id=self.boot)
+        except Exception as exc:
+            error = exc
+        with self.cv:
+            self.claiming = False
+            if units:
+                self.empty_streak = 0
+                self.idle_until = 0.0
+                extra = units[1:]
+                for u in extra:
+                    self.inflight[u.id] = u        # renewed while it waits
+                self.buffer.extend(extra)
+            else:
+                if error is not None:
+                    _log(f"claim error: {error}")
+                self._idle_wait()
+            self.cv.notify_all()
+        return units[0] if units else False
 
     # -- execution ---------------------------------------------------------
     def kwargs_for(self, kind):
@@ -219,23 +289,13 @@ class Worker:
 
     def _loop(self):
         while self._can_start():
-            try:
-                units = self.q.claim(self.worker, self.kinds, 1,
-                                     self.lease_sec, boot_id=self.boot)
-            except Exception as exc:
+            unit = self._next_unit()
+            if unit is False:              # empty/failed claim: try again
                 self._release_slot()
-                _log(f"claim error: {exc}")
-                self.stop.wait(self.poll)
                 continue
-            if not units:
+            if unit is None:
                 self._release_slot()
-                if self.idle_exit and time.monotonic() - self.last_work > self.idle_exit:
-                    _log("idle: no work, exiting")
-                    self.stop.set()
-                    break
-                self.stop.wait(min(self.poll, max(1, self.remaining())))
-                continue
-            unit = units[0]
+                break
             self.last_work = time.monotonic()
             with self.lock:
                 self.inflight[unit.id] = unit
@@ -257,11 +317,17 @@ class Worker:
                     self.stats[state] = self.stats.get(state, 0) + 1
                 self.last_work = time.monotonic()
 
+    def held(self):
+        """Units this process holds a lease on (running or buffered)."""
+        with self.lock:
+            return sorted(set(self.inflight) | {u.id for u in self.buffer})
+
     def _renewer(self):
         while not self.stop.wait(self.renew_every):
             with self.lock:
                 ids = list(self.inflight)
-                stats = dict(self.stats, inflight=len(ids))
+                stats = dict(self.stats, inflight=len(ids),
+                             claim_calls=self.claim_calls)
             for uid in ids:
                 try:
                     if not self.q.renew(uid, self.worker, self.lease_sec,
@@ -294,7 +360,7 @@ class Worker:
         finally:
             self.stop.set()
             try:
-                off = self.q.offline(self.worker, self.boot)
+                off = self.q.offline(self.worker, self.boot, self.held())
                 _log(f"offline: released {off.get('released', 0)} leases")
             except Exception as exc:
                 _log(f"offline error: {exc}")
@@ -311,7 +377,7 @@ def install_signals(worker, grace=STOP_GRACE):
         # still busy after the grace: hand the leases back now (another worker
         # picks the units up at once) and exit cleanly instead of being killed
         try:
-            r = worker.q.offline(worker.worker, worker.boot)
+            r = worker.q.offline(worker.worker, worker.boot, worker.held())
             _log(f"stop grace over: released {r.get('released', 0) if isinstance(r, dict) else '?'}"
                  " leases; exiting")
         except Exception as exc:

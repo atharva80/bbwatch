@@ -197,7 +197,8 @@ def export_unit():
 # laptop is on whenever it is on. Instead of a fixed N units per cycle the
 # coordinator keeps each kind's *pending* pile sized to how fast it is being
 # drained right now, so bursts get fed and idle periods do not pile up rows
-# in D1 (100k writes/day free; ~6 writes per unit end to end).
+# in D1 (free: 100k rows written + 5M read per day, account-wide; ~7 writes
+# per unit end to end with worker/schema.sql v2).
 TOPUP_MIN = {"dns": 30, "probe": 40, "check": 20, "passive": 15, "enum": 20,
              "crawl": 20, "validate": 10, "lead": 20}
 TOPUP_MAX = {"dns": 400, "probe": 2000, "check": 1000, "passive": 600,
@@ -205,7 +206,9 @@ TOPUP_MAX = {"dns": 400, "probe": 2000, "check": 1000, "passive": 600,
 LOOKAHEAD = 48         # keep ~12 h (48 cycles of 15 min) of observed drain
                        # pending: the laptop is the only feeder, and remote
                        # workers must not run dry while it is off
-DAILY_UNITS = 12000    # enqueued units per UTC day (D1 write budget)
+DAILY_UNITS = 9000     # enqueued units per UTC day: 9000 x ~7 = ~63k D1
+                       # row writes, leaving room for heartbeats, renewals,
+                       # scope deltas and pruning under the 100k/day cap
 
 
 def _finished(by_status):

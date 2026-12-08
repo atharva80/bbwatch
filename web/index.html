@@ -1118,7 +1118,7 @@ addEventListener("keydown", e => {
    only with a read-only view token, which lives in this browser's
    localStorage (set below), never in the repository. */
 const RC = {base: localStorage.getItem("recon.base") || "", tok: localStorage.getItem("recon.tok") || "",
-  sum: null, stats: null, infra: null, at: 0, err: "", files: new Map(), st: {q: "", plat: [], sort: "rank", shown: 100}};
+  sum: null, stats: null, infra: null, at: 0, err: "", qerr: "", files: new Map(), st: {q: "", plat: [], sort: "rank", shown: 100}};
 (function reconSetupFromHash(){
   // one-time setup link: #recon?setup=<base64 {"base","token"}> (stored, then stripped from the URL)
   const m = location.hash.match(/[?&]setup=([^&]+)/);
@@ -1133,19 +1133,30 @@ const num = n => (n || 0).toLocaleString();
 const pct = (a, b) => b ? Math.round(100 * a / b) : 0;
 async function rget(path){
   const r = await fetch(RC.base + path, {headers: {Authorization: "Bearer " + RC.tok}, cache: "no-store"});
-  if (r.status === 401) throw new Error("the queue rejected the view token");
+  if (r.status === 401) { const e = new Error("the queue rejected the view token"); e.auth = true; throw e; }
   if (r.status === 404) return null;
-  if (!r.ok) throw new Error(`${path}: HTTP ${r.status}`);
+  if (!r.ok) {
+    let why = ""; try { why = (await r.json()).error || ""; } catch (e) {}
+    throw new Error(`${path}: HTTP ${r.status}${why ? " · " + why.slice(0, 160) : ""}`);
+  }
   return r.json();
 }
+/* The three sources load independently: recon data and the laptop's infra
+   report live in R2, the queue snapshot (/stats) in D1. One failing (e.g. the
+   D1 daily quota) must not hide the others. */
 async function reconLoad(force){
   if (!RC.base || !RC.tok) return false;
-  if (!force && RC.sum && Date.now() - RC.at < 60000) return true;
-  try {
-    const [sum, stats, infra] = await Promise.all([rget("/recon/summary.json"), rget("/stats"), rget("/recon/infra.json")]);
-    Object.assign(RC, {sum, stats, infra, at: Date.now(), err: ""});
-    return true;
-  } catch (e) { RC.err = String(e.message || e); return false; }
+  if (!force && (RC.sum || RC.infra) && Date.now() - RC.at < 60000) return true;
+  const [sum, stats, infra] = await Promise.allSettled([rget("/recon/summary.json"), rget("/stats"), rget("/recon/infra.json")]);
+  const bad = [sum, stats, infra].find(r => r.status === "rejected" && r.reason && r.reason.auth);
+  if (bad) { RC.err = bad.reason.message; return false; }
+  if (sum.status === "fulfilled") RC.sum = sum.value;
+  if (infra.status === "fulfilled") RC.infra = infra.value;
+  if (stats.status === "fulfilled") { RC.stats = stats.value; RC.qerr = ""; }
+  else RC.qerr = String(stats.reason && stats.reason.message || stats.reason);
+  RC.err = [sum, infra].filter(r => r.status === "rejected").map(r => String(r.reason && r.reason.message || r.reason)).join(" · ");
+  RC.at = Date.now();
+  return !!(RC.sum || RC.infra);
 }
 function reconForm(msg){
   return `<div class="toolbar"></div><div class="rcard"><h3>Connect recon data</h3>
@@ -1166,6 +1177,8 @@ function wireForm(){
 }
 function svcDot(s){ const st = s && s.state; return `<i class="dot ${st === "active" ? "ok" : st === "activating" ? "warn" : "bad"}"></i>`; }
 function workerGroup(w){ return /^gha-/.test(w) ? "GitHub Actions" : /^lambda/.test(w) ? "AWS Lambda" : /^instabox/.test(w) ? "Instabox" : /^laptop/.test(w) ? "Laptop" : "Other"; }
+// the Worker's cron refreshes the snapshot every 15 min
+const stale = t => !t || now - t > 2700;
 function infraCards(){
   const inf = RC.infra || {}, st = RC.stats || {}, gen = isoT(inf.generated);
   const laptopUp = gen && now - gen < 1200;
@@ -1185,20 +1198,20 @@ function infraCards(){
     <span>Last feed</span><b>${co.feed ? ago(isoT(co.feed.at)) : "—"}</b>
     <span>Last merge</span><b>${co.merge ? `${ago(isoT(co.merge.at))} · ${num(co.merge.merged)} results` : "—"}</b>
     <span>Last backup</span><b>${bk.last_ok ? ago(isoT(bk.last_ok)) : "none yet"}</b>
-  </div></div>
-  <div class="rcard"><h3>Queue (Cloudflare)</h3><div class="kv">
+  </div>${(co.recent_errors || []).length ? `<details style="margin-top:8px"><summary class="bad" style="cursor:pointer">${co.recent_errors.length} recent coordinator error${co.recent_errors.length > 1 ? "s" : ""}</summary>
+    <pre class="mono sub" style="white-space:pre-wrap;margin:6px 0 0;font-size:11px">${esc(co.recent_errors.join("\n"))}</pre></details>` : ""}</div>
+  <div class="rcard"><h3>Queue (Cloudflare)</h3>${RC.qerr ? `<p class="bad" style="margin:0 0 8px">Queue unreachable: ${esc(RC.qerr)}${/quota|limit/i.test(RC.qerr) ? " (D1 free tier resets 00:00 UTC)" : ""}</p>` : ""}<div class="kv">
+    <span>Status</span><b><i class="dot ${RC.qerr ? "bad" : stale(st.cached_at) ? "warn" : "ok"}"></i>${RC.qerr ? "down" : stale(st.cached_at) ? "snapshot stale" : "up"}</b>
     <span>Pending</span><b>${num((st.active || {}).pending)}</b><span>Running</span><b>${num((st.active || {}).leased)}</b>
-    <span>Done (2 d)</span><b>${num(tot("done"))}</b><span>Failed</span><b>${num(tot("failed"))}</b>
-    <span>Cancelled</span><b>${num(tot("cancelled"))}</b>
+    <span>Finished</span><b>${num(tot("done"))}</b><span>Failed (2 d)</span><b>${num(tot("failed"))}</b>
     <span>Scope</span><b>${num(st.scope_programs)} programs</b>
     <span>Snapshot</span><b>${st.cached_at ? ago(st.cached_at) : "—"}</b>
   </div></div>
   <div class="rcard"><h3>Workers active · ${online.length}</h3><div class="kv">
     ${["GitHub Actions", "AWS Lambda", "Instabox", "Laptop"].map(g => `<span>${g}</span><b><i class="dot ${groups[g] ? "ok" : "bad"}"></i>${groups[g] || 0}</b>`).join("")}
-    <span>Results merged</span><b>${num(st.results)}</b>
   </div></div></div>
-  <div class="tablewrap" style="margin-bottom:14px"><table><thead><tr><th>Kind</th><th class="num">Pending</th><th class="num">Running</th><th class="num">Done</th><th class="num">Failed</th><th class="num">Cancelled</th></tr></thead><tbody>
-  ${kinds.map(k => { const u = units[k]; return `<tr><td>${esc(k)}</td><td class="num">${num(u.pending)}</td><td class="num">${num(u.leased)}</td><td class="num">${num(u.done)}</td><td class="num">${num(u.failed)}</td><td class="num">${num(u.cancelled)}</td></tr>`; }).join("")}
+  <div class="tablewrap" style="margin-bottom:14px"><table><thead><tr><th>Kind</th><th class="num">Pending</th><th class="num">Running</th><th class="num">Finished</th><th class="num">Failed</th></tr></thead><tbody>
+  ${kinds.map(k => { const u = units[k]; return `<tr><td>${esc(k)}</td><td class="num">${num(u.pending)}</td><td class="num">${num(u.leased)}</td><td class="num">${num(u.done)}</td><td class="num">${num(u.failed)}</td></tr>`; }).join("")}
   </tbody></table></div>
   <details class="rcard" style="margin-bottom:14px"><summary style="cursor:pointer">All workers (${ws.length})</summary>
   <div class="tablewrap" style="margin-top:8px"><table><thead><tr><th>Worker</th><th>Type</th><th>Status</th><th>Seen</th><th class="num">Claimed</th><th class="num">Done</th><th class="num">Failed</th><th>Kinds</th></tr></thead><tbody>
@@ -1222,11 +1235,11 @@ function viewRecon(){
   if (!RC.sum) v.innerHTML = `<div class="toolbar"></div><div class="grid">${'<div class="skel"></div>'.repeat(3)}</div>`;
   reconLoad(false).then(ok => {
     if (current !== "recon") return;
-    if (!ok && !RC.sum) { v.innerHTML = reconForm(RC.err || "No recon data published yet."); wireForm(); return; }
-    const S = RC.sum, T = S.totals || {}, s = RC.st, rows = reconRows();
+    if (!ok) { v.innerHTML = reconForm(RC.err || "No recon data published yet."); wireForm(); return; }
+    const S = RC.sum || {programs: [], totals: {}}, T = S.totals || {}, s = RC.st, rows = RC.sum ? reconRows() : [];
     const platCounts = countBy(S.programs || [], p => p.platform);
     v.innerHTML = `<div class="toolbar"><div class="row"><span class="count" style="margin-left:0">
-      Recon of ${num(T.programs)} bounty programs on HackerOne, YesWeHack, Intigriti and Bugcrowd · data ${ago(isoT(S.generated))}
+      Recon of ${num(T.programs)} bounty programs on HackerOne, YesWeHack, Intigriti and Bugcrowd · data ${S.generated ? ago(isoT(S.generated)) : "not published yet"}
       ${RC.err ? ` · <span class="bad">${esc(RC.err)}</span>` : ""} · <a href="#" id="rc-forget">disconnect</a></span></div></div>
     ${infraCards()}
     <div class="stats" style="margin:0 0 12px">${[["Subdomains", T.subdomains, `${pct(T.resolved, T.resolved + T.unresolved)}% resolve · ${num(T.dns_pending)} unchecked`],
@@ -1257,7 +1270,8 @@ function viewRecon(){
 }
 async function reconProgram(id){
   if (!RC.base || !RC.tok) return null;
-  if (!(await reconLoad(false)) && !RC.sum) return null;
+  await reconLoad(false);
+  if (!RC.sum) return null;
   const row = (RC.sum.programs || []).find(p => p.id === id);
   if (!row) return {none: true};
   if (!RC.files.has(row.file)) RC.files.set(row.file, rget("/recon/" + row.file).catch(() => null));

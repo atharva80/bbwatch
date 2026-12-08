@@ -357,6 +357,9 @@ def cmd_coordinate(args):
     last_snap = None
     last_full = 0.0
     while True:
+        # feed, merge and publish fail independently: a queue outage (e.g. the
+        # D1 daily quota) must not stop the dashboard from showing it, and
+        # merge must not wait on the feed
         try:
             if args.max_units:            # fixed size per kind (old behaviour)
                 plan = args.max_units
@@ -387,23 +390,27 @@ def cmd_coordinate(args):
                 store.set_meta("enqueued:" + day, today + sent)
                 store.commit()
             print(f"{now_iso()} feed {json.dumps(fed, sort_keys=True)}", flush=True)
+        except Exception as exc:
+            print(f"{now_iso()} coordinate error: feed: {exc}", flush=True)
+        try:
             src = q if args.queue else q.artifact_dir
             merged = mmod.merge(store, src)
             print(f"{now_iso()} merge {json.dumps(merged, sort_keys=True)}", flush=True)
-            if args.queue and not args.no_publish:
-                # dashboard data: infra every cycle, full summary hourly
-                from . import publish as pub
-                full = time.time() - last_full >= args.publish_every
-                try:
-                    r = pub.publish(store, q, os.path.dirname(os.path.abspath(store.path)),
-                                    full=full)
-                    if full:
-                        last_full = time.time()
-                    print(f"{now_iso()} publish {json.dumps(r, sort_keys=True)}", flush=True)
-                except Exception as exc:
-                    print(f"{now_iso()} publish error: {exc}", flush=True)
         except Exception as exc:
-            print(f"{now_iso()} coordinate error: {exc}", flush=True)
+            print(f"{now_iso()} coordinate error: merge: {exc}", flush=True)
+        if args.queue and not args.no_publish:
+            # dashboard data: infra every cycle (it carries the errors above),
+            # full summary hourly. R2 via the Worker: works while D1 is down.
+            from . import publish as pub
+            full = time.time() - last_full >= args.publish_every
+            try:
+                r = pub.publish(store, q, os.path.dirname(os.path.abspath(store.path)),
+                                full=full)
+                if full:
+                    last_full = time.time()
+                print(f"{now_iso()} publish {json.dumps(r, sort_keys=True)}", flush=True)
+            except Exception as exc:
+                print(f"{now_iso()} publish error: {exc}", flush=True)
         if args.once or (stop_at and time.time() + args.interval > stop_at):
             break
         time.sleep(args.interval)

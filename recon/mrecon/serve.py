@@ -223,7 +223,7 @@ def make_handler(app):
             if u.path == "/worker/offline":
                 if not w:
                     return self._send(400, {"error": "worker required"})
-                return self._send(200, app.q.offline(w, d.get("boot_id") or ""))
+                return self._send(200, app.q.offline(w, d.get("boot_id") or "", d.get("unit_ids")))
             return self._send(404, {"error": "not found"})
 
     return Handler
