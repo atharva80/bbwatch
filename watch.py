@@ -394,8 +394,11 @@ class HackerOne(Source):
     # All public teams, open or not, so pauses and re-opens show up as status
     # changes instead of fake removals/new programs. ASC keeps page offsets
     # stable while new programs are appended at the end.
+    # 50 teams a page: 100 (with up to 100 inline scopes each) times out server-side on ~20% of
+    # the teams every poll; 50 returns all of them (measured 2026-12-09: 752/752 vs ~600/752).
+    PAGE = 50
     TEAMS = """query($after: String) {
-  teams(first: 100, after: $after, secure_order_by: {started_accepting_at: {_direction: ASC}},
+  teams(first: 50, after: $after, secure_order_by: {started_accepting_at: {_direction: ASC}},
         where: {_and: [{_not: {external_program: {}}}, {state: {_neq: sandboxed}}, {state: {_neq: soft_launched}}]}) {
     total_count
     pageInfo { endCursor hasNextPage }
@@ -471,7 +474,7 @@ class HackerOne(Source):
     def listing(self, prev, book):
         self.session()
         # Offset cursors (base64 of the offset): fire every page at once, sized by last poll's total.
-        pages = self.pages(range(0, (book.get("total") or 0) + 100, 100))
+        pages = self.pages(range(0, (book.get("total") or 0) + self.PAGE, self.PAGE))
         first = pages.get(0) or {}
         total = int(first.get("total_count") or 0)
         if total <= 0:
@@ -480,7 +483,7 @@ class HackerOne(Source):
         first_nodes = first.get("nodes") or []
         if page_info.get("hasNextPage") and page_info.get("endCursor") != _b64(len(first_nodes)):
             raise RuntimeError(f"H1 cursor format changed ({page_info.get('endCursor')!r})")
-        pages.update(self.pages([o for o in range(0, total, 100) if o not in pages]))
+        pages.update(self.pages([o for o in range(0, total, self.PAGE) if o not in pages]))
         # GraphQL timeouts come back as null nodes; drop them before touching fields.
         nodes = [n for off in sorted(pages) if pages[off]
                  for n in (pages[off].get("nodes") or []) if n and n.get("handle")]
