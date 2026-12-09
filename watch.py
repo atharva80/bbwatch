@@ -1553,6 +1553,17 @@ def process(src, progs, err, dt, state, by_name):
     return events + evs
 
 
+SLOW_AFTER = 60     # consecutive failures: past this the platform is blocking us, not hiccuping
+SLOW_EVERY = 1800   # ... so poll it at most every 30 min until it answers again
+
+
+def next_wait(every, fails):
+    """Seconds between polls: the cadence, doubled per failure up to x8, and at least SLOW_EVERY
+    once a source has failed SLOW_AFTER times in a row (e.g. a bot checkpoint answering 429)."""
+    wait = every * min(8, 2 ** min(fails, 3))
+    return max(wait, SLOW_EVERY) if fails >= SLOW_AFTER else wait
+
+
 def worker(src, slot, results, loop, every):
     """One thread per source, each on its own cadence: a slow platform never delays the others.
 
@@ -1572,8 +1583,7 @@ def worker(src, slot, results, loop, every):
             return
         # A source that keeps failing should back off, not hammer the endpoint every interval.
         fails = int((slot.get("book") or {}).get("fails") or 0)
-        backoff = min(8, 2 ** min(fails, 3))
-        STOP.wait(max(1.0, every * backoff - (time.time() - t)))
+        STOP.wait(max(1.0, next_wait(every, fails) - (time.time() - t)))
 
 
 # ---------- delivery ----------

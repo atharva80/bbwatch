@@ -1063,8 +1063,18 @@ function watcherCard(){
     <span>State saved</span><b>${st.updated ? ago(isoT(st.updated)) : "—"}</b>
     <span>Pushes queued</span><b class="${pend ? "warnc" : ""}">${num(pend)}${st.outbox_since ? ` · since ${ago(st.outbox_since)}` : ""}</b>
     <span>Push / sync / ping failures</span><b class="${(w.push_failed || {}).count || (w.state_sync_failed || {}).count ? "warnc" : ""}">${num((w.push_failed || {}).count)} / ${num((w.state_sync_failed || {}).count)} / ${num((w.healthcheck_failed || {}).count)}</b>
+    ${codeLines(X.code)}
   </div>${[...((w.push_failed || {}).recent || []), ...((w.state_sync_failed || {}).recent || [])].length ? `<pre class="slog" style="margin-top:8px;max-height:110px">${[...((w.push_failed || {}).recent || []), ...((w.state_sync_failed || {}).recent || [])].map(r => `<span class="t">${esc(fmtT(r.t))}</span> <span class="w">${esc(r.msg)}</span>`).join("\n")}</pre>` : ""}</div>
   ${reconSummaryCard()}</div>`;
+}
+// the box's code: what is on disk, what each service runs, the last update check (deploy/box/update.sh)
+function codeLines(c){
+  if (!c) return "";
+  const u = c.update || {}, sv = c.services || {};
+  const bad = /fail|diverged|edits/.test(u.result || "");
+  return `<span>Code</span><b>${c.head ? `<span class="mono">${esc(c.head.commit.slice(0, 8))}</span> · ${ago(c.head.at)}` : "—"}</b>
+    ${Object.entries(sv).map(([k, v]) => `<span>${esc(k)}</span><b class="${v.stale ? "bad" : ""}">${v.stale ? `stale: runs ${esc(v.running.slice(0, 8))}, disk ${esc(v.disk.slice(0, 8))}` : v.unknown ? "running code not recorded yet" : `current (${esc((v.running || "").slice(0, 8))})`}</b>`).join("")}
+    <span>Auto-update</span><b class="${bad ? "bad" : ""}" title="${esc(u.detail || "")}">${u.at ? `${esc(u.result)} · ${ago(u.at)}` : "not run yet"}</b>`;
 }
 /* ----- recon pipeline (laptop infra report + queue stats, view token) ----- */
 function reconSummaryCard(){

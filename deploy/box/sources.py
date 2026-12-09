@@ -241,6 +241,48 @@ def source_table():
         return {}
 
 
+ROOT = __import__("os").path.dirname(__import__("os").path.dirname(
+    __import__("os").path.dirname(__import__("os").path.abspath(__file__))))
+SERVICE_FILES = {"bbwatch": ["watch.py"],
+                 "bbwatch-web": ["deploy/box/serve.py", "deploy/box/sources.py", "query.py", "mcp_server.py",
+                                 "dashboard.py"]}
+
+
+def _git(*args):
+    try:
+        r = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, timeout=10)
+        return r.stdout.strip() if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def code_status(state_dir):
+    """What code the box has and what each service runs (deploy/box/update.sh keeps them in step)."""
+    import os
+    head = _git("log", "-1", "--format=%H%x09%ct%x09%s")
+    out = {"head": None, "services": {}, "update": None}
+    if head:
+        h, t, subj = (head.split("\t") + ["", "", ""])[:3]
+        out["head"] = {"commit": h[:10], "at": int(t or 0), "subject": subj[:120]}
+    for unit, files in SERVICE_FILES.items():
+        disk = _git("log", "-1", "--format=%H%x09%ct", "--", *files)
+        d, dt = (disk.split("\t") + [""])[:2] if disk else (None, None)
+        try:
+            with open(os.path.join(state_dir, f".code-{unit}")) as f:
+                running = f.read().strip() or None
+        except OSError:
+            running = None
+        out["services"][unit] = {"disk": d and d[:10], "disk_at": int(dt) if dt else None,
+                                 "running": running and running[:10],
+                                 "stale": bool(d and running and d != running), "unknown": running is None}
+    try:
+        with open(os.path.join(state_dir, ".update.json")) as f:
+            out["update"] = json.load(f)
+    except (OSError, ValueError):
+        pass
+    return out
+
+
 def snapshot(status_path):
     if _cache["body"] is not None and time.time() - _cache["at"] < CACHE_S:
         return _cache["body"]
@@ -254,6 +296,7 @@ def snapshot(status_path):
     except (OSError, subprocess.SubprocessError) as e:
         rows, err = [], str(e)[:300]
     doc = build(rows, source_table(), status)
+    doc["code"] = code_status(__import__("os").path.dirname(status_path))
     if err or not rows:
         doc["journal_error"] = err or "no journal lines (is the web user in the systemd-journal group?)"
     body = json.dumps(doc, separators=(",", ":")).encode()

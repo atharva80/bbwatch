@@ -1,0 +1,29 @@
+# massrecon recon worker on the bbwatch Instabox, as a system service:
+# instabox-boot.sh works one 7h45m window and exits; systemd starts the next
+# one 30 s later, and /opt/massrecon/run.sh pulls the latest code first, so
+# every window runs current code. SIGTERM (stop/restart) = no new claims,
+# 45 s grace, leases released (boot script's EXIT trap).
+#   sudo install -m 644 recon/ops/instabox-worker.service /etc/systemd/system/massrecon-worker.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now massrecon-worker
+[Unit]
+Description=massrecon recon worker (Instabox): 7h45m windows, fresh code each window
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=axrva
+ExecStart=/opt/massrecon/run.sh
+Restart=always
+RestartSec=30
+TimeoutStopSec=90
+Nice=15
+IOSchedulingClass=idle
+# the box also runs the bbwatch watcher + web: leave it room
+MemoryHigh=2500M
+MemoryMax=3G
+CPUQuota=250%
+StandardOutput=append:/opt/massrecon/run.log
+StandardError=append:/opt/massrecon/run.log
+
+[Install]
+WantedBy=multi-user.target

@@ -173,5 +173,10 @@ h1.fetch_tiers = lambda *a, **k: None
 out = h1.listing({}, {"total": 1, "big_rot": 0, "tier_rot": 0})
 check(len(out) == 1 and out["bare"]["assets"] is None and out["bare"]["bounty"] is False,
       f"H1 partial team fields degrade to defaults ({len(out)})")
+# 14 backoff: x2 per failure up to x8; a source blocked for good drops to every 30 min
+check([w.next_wait(60, f) for f in (0, 1, 2, 3, 59)] == [60, 120, 240, 480, 480], "backoff doubles to x8")
+check(w.next_wait(60, 60) == w.SLOW_EVERY and w.next_wait(3600, 100) == 3600 * 8,
+      "sustained failure polls at most every SLOW_EVERY (never faster than x8)")
+
 print("\nALL PASS" if not fails else f"\n{len(fails)} FAILED")
 sys.exit(1 if fails else 0)

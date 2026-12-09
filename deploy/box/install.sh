@@ -46,11 +46,20 @@ fi
 grep -qs '^precedence ::ffff:0:0/96  100' /etc/gai.conf ||
   echo 'precedence ::ffff:0:0/96  100' | sudo tee -a /etc/gai.conf >/dev/null
 
-for unit in bbwatch bbwatch-web; do
+for unit in bbwatch bbwatch-web bbwatch-update; do
   sed -e "s|@USER@|$USER|g" -e "s|@DIR@|$dir|g" -e "s|@ENV@|$env|g" "$dir/deploy/box/$unit.service" |
     sudo tee "/etc/systemd/system/$unit.service" >/dev/null
 done
+sed -e "s|@USER@|$USER|g" -e "s|@DIR@|$dir|g" -e "s|@ENV@|$env|g" "$dir/deploy/box/bbwatch-update.timer" |
+  sudo tee /etc/systemd/system/bbwatch-update.timer >/dev/null
+# /sources.json reads the watcher's journal
+sudo usermod -aG systemd-journal "$USER"
 sudo systemctl daemon-reload
 sudo systemctl enable -q bbwatch bbwatch-web
+sudo systemctl enable -q --now bbwatch-update.timer
 sudo systemctl restart bbwatch bbwatch-web
+# record what code each service now runs (deploy/box/update.sh restarts on change)
+for u in bbwatch:watch.py "bbwatch-web:deploy/box/serve.py deploy/box/sources.py query.py mcp_server.py dashboard.py"; do
+  git -C "$dir" log -1 --format=%H -- ${u#*:} > "$dir/.state/.code-${u%%:*}"
+done
 systemctl --no-pager --lines=0 status bbwatch bbwatch-web | grep -E "●|Active:"

@@ -1,0 +1,13 @@
+[Unit]
+Description=bbwatch: take new code from origin/main (tested first), restart what changed
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=@USER@
+WorkingDirectory=@DIR@
+EnvironmentFile=@ENV@
+ExecStart=/bin/bash @DIR@/deploy/box/update.sh
+TimeoutStartSec=600
+Nice=10
