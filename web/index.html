@@ -286,9 +286,9 @@ th.sort{cursor:pointer;user-select:none} th.sort:hover{color:var(--text)}
 .ticks i{display:block;width:3px;border-radius:1px;background:var(--good);opacity:.85}
 .ticks i.f{background:var(--bad)} .ticks i.e{background:var(--new)} .ticks i.n{background:var(--line-2)}
 .hb{display:block;width:100%;height:56px}
-.srow{cursor:pointer} .srow:hover td{background:var(--panel-2)}
-.srow.open td{background:var(--accent-weak)}
-.sdet td{background:var(--panel-2);padding:12px 14px}
+.sxrow{cursor:pointer} .sxrow:hover td{background:var(--panel-2)}
+.sxrow.open td{background:var(--accent-weak)}
+.sxdet td{background:var(--panel-2);padding:12px 14px}
 .sgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px}
 .sbox{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
 .sbox h4{margin:0 0 6px;font-size:11.5px;font-weight:650;color:var(--faint);text-transform:uppercase;letter-spacing:.04em}
@@ -299,6 +299,10 @@ th.sort{cursor:pointer;user-select:none} th.sort:hover{color:var(--text)}
 .sec .sub{font-weight:400}
 .hl{display:inline-flex;align-items:center;gap:5px;font-size:12px;padding:1px 8px;border-radius:999px;background:var(--panel-2);white-space:nowrap}
 .hl.ok{background:rgba(23,138,73,.12)} .hl.bad{background:rgba(192,58,51,.13)} .hl.warnc{background:rgba(169,106,18,.13)}
+.sxdetail{margin:10px 0 4px;border:1px solid var(--accent);border-radius:12px;background:var(--panel-2);padding:12px}
+.sxdetail .hd{display:flex;align-items:center;gap:10px;margin-bottom:10px;font-weight:650}
+.sxdetail .hd button{margin-left:auto}
+.sxtbl td{white-space:nowrap} .sxtbl td.iss{white-space:normal;min-width:180px;max-width:280px;font-size:12px}
 </style>
 </head>
 <body>
@@ -952,7 +956,7 @@ async function sxLoad(force){
 const fmtS = x => x == null ? "—" : x >= 3600 ? `${(x / 3600).toFixed(1)}h` : x >= 60 ? `${Math.round(x / 60)}m` : `${(+x).toFixed(x < 10 ? 1 : 0)}s`;
 const fmtT = t => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "—";
 const hlth = h => ({ok: ["ok", "healthy"], degraded: ["warnc", "degraded"], failing: ["bad", "failing"], idle: ["", "no polls"]}[h] || ["", h]);
-function ticks(polls, n = 60){
+function ticks(polls, n = 40){
   const ps = (polls || []).slice(0, n).reverse();
   const mx = Math.max(1, ...ps.filter(p => p.ok).map(p => p.dt || 0));
   const pad = Math.max(0, n - ps.length);
@@ -984,7 +988,7 @@ function platRow(k, s, st){
   const issue = s.health === "failing" || s.health === "degraded"
     ? `<span class="bad">${esc(Object.keys(s.errors || {})[0] || "failing")}</span> · ${num(s.fails_in_a_row)}× in a row${s.failing_since ? ` · since ${s.failing_before_window ? "before " : ""}${ago(s.failing_since)}` : ""}`
     : Object.entries(s.warnings || {}).map(([w, v]) => `<span class="warnc">${esc(w.replace(/_/g, " "))} ${num(v.count)}</span>`).join(" · ");
-  return `<tr class="srow${open ? " open" : ""}" data-k="${esc(k)}"><td class="nw">${name}</td>
+  return `<tr class="sxrow${open ? " open" : ""}" data-k="${esc(k)}"><td class="nw">${name}</td>
     <td class="nw"><span class="hl ${cls}"><i class="dot ${cls === "warnc" ? "warn" : cls}"></i>${txt}</span></td>
     <td class="num">${s.programs != null ? num(s.programs) : "—"}</td>
     <td class="nw sub">every ${fmtS(s.every)}</td>
@@ -994,8 +998,7 @@ function platRow(k, s, st){
     <td class="num nw">${fmtS(s.dt.p50)} / ${fmtS(s.dt.p95)}</td>
     <td class="num">${s.events_24h ? `<b style="color:var(--new)">${num(s.events_24h)}</b>` : "0"}</td>
     <td class="nw">${ticks(s.recent)}</td>
-    <td class="sub" style="max-width:300px">${issue}</td></tr>
-    ${open ? `<tr class="sdet"><td colspan="11">${platDetail(k, s)}</td></tr>` : ""}`;
+    <td class="iss sub">${issue}</td></tr>`;
 }
 function platDetail(k, s){
   const errs = Object.entries(s.errors || {}), warns = Object.entries(s.warnings || {});
@@ -1034,9 +1037,11 @@ function platformsSection(){
   }
   const ord = {failing: 0, degraded: 1, idle: 2, ok: 3};
   const rows = Object.entries(X.sources).sort((a, b) => (ord[a[1].health] - ord[b[1].health]) || (a[0] === "mirror") - (b[0] === "mirror") || a[0].localeCompare(b[0]));
-  return `<div class="tablewrap"><table><thead><tr><th>Source</th><th>Health</th><th class="num">Programs</th><th>Cadence</th><th>Last poll</th><th class="num">Success 24h</th><th class="num">Polls 24h</th><th class="num">p50 / p95</th><th class="num">Changes 24h</th><th>Last 60 polls</th><th>Issues</th></tr></thead>
+  const op = SX.open && X.sources[SX.open];
+  return `<div class="tablewrap"><table class="sxtbl"><thead><tr><th>Source</th><th>Health</th><th class="num">Programs</th><th>Cadence</th><th>Last poll</th><th class="num">Success 24h</th><th class="num">Polls 24h</th><th class="num">p50 / p95</th><th class="num">Changes 24h</th><th>Last 40 polls</th><th>Issues</th></tr></thead>
     <tbody>${rows.map(([k, s]) => platRow(k, s)).join("")}</tbody></table></div>
-    <p class="sub" style="font-size:12px">Click a source for its hourly chart, error classes, warnings and full poll log.</p>`;
+    ${op ? `<div class="sxdetail" id="sx-detail"><div class="hd">${SX.open === "mirror" ? "Mirror cross-check" : platChip(SX.open)} details<button class="chip" data-close>close ✕</button></div>${platDetail(SX.open, op)}</div>`
+      : `<p class="sub" style="font-size:12px">Click a source for its hourly chart, error classes, warnings and full poll log.</p>`}`;
 }
 function watcherCard(){
   const X = SX.data; if (!X) return "";
@@ -1082,12 +1087,14 @@ function stepRow(key, name, v, extra){
   const status = v.running ? `<span class="hl"><i class="dot warn"></i>running · ${ago(v.last_start)}</span>`
     : last && !last.ok ? `<span class="hl bad"><i class="dot bad"></i>failed · ${esc(last.error || "")}</span>`
     : v.last_start ? `<span class="hl ok"><i class="dot ok"></i>ok${last && last.warn ? " (warnings)" : ""}</span>` : `<span class="hl">never</span>`;
-  return `<tr class="srow${open ? " open" : ""}" data-k="${esc(key)}"><td class="nw"><b>${esc(name)}</b></td><td class="nw">${status}</td>
+  return `<tr class="sxrow${open ? " open" : ""}" data-k="${esc(key)}"><td class="nw"><b>${esc(name)}</b></td><td class="nw">${status}</td>
     <td class="num">${num(v.runs_24h)}</td><td class="num ${bad ? "bad" : ""}">${num(v.fail_24h)}</td>
     <td class="nw">${v.last_start ? ago(v.last_start) : "—"}</td><td class="num">${fmtS(v.last_dur)}</td><td class="num">${fmtS(v.dur_p50)}</td>
-    <td>${spark(v.hourly)}</td><td class="sub" style="max-width:340px">${extra || ""}</td></tr>
-    ${open ? `<tr class="sdet"><td colspan="9"><div class="sbox"><h4>Recent runs · newest first</h4><pre class="slog">${(v.recent || []).map(r =>
-      `<span class="t">${esc(fmtT(r.start))}</span>  ${r.ok ? `<span class="ok">ok</span>` : `<span class="f">FAILED ${esc(r.error || "")}</span>`}${r.warn ? ` <span class="w">(warnings)</span>` : ""}  ${r.dur != null ? fmtS(r.dur) : "running"}\n${(r.log || []).map(l => `    ${/fatal|error|Traceback|failed/i.test(l) ? `<span class="f">${esc(l)}</span>` : /unreachable|warn/i.test(l) ? `<span class="w">${esc(l)}</span>` : esc(l)}`).join("\n")}`).join("\n\n") || "no runs"}</pre></div></td></tr>` : ""}`;
+    <td>${spark(v.hourly)}</td><td class="iss sub">${extra || ""}</td></tr>`;
+}
+function stepDetail(name, v){
+  return `<div class="sxdetail" id="sx-detail"><div class="hd">${esc(name)} · recent runs, newest first<button class="chip" data-close>close ✕</button></div><div class="sbox"><pre class="slog"><pre class="slog">${(v.recent || []).map(r =>
+      `<span class="t">${esc(fmtT(r.start))}</span>  ${r.ok ? `<span class="ok">ok</span>` : `<span class="f">FAILED ${esc(r.error || "")}</span>`}${r.warn ? ` <span class="w">(warnings)</span>` : ""}  ${r.dur != null ? fmtS(r.dur) : "running"}\n${(r.log || []).map(l => `    ${/fatal|error|Traceback|failed/i.test(l) ? `<span class="f">${esc(l)}</span>` : /unreachable|warn/i.test(l) ? `<span class="w">${esc(l)}</span>` : esc(l)}`).join("\n")}`).join("\n\n") || "no runs"}</pre></div></div>`;
 }
 function pipelineSection(){
   if (!RC.base || !RC.tok) return `<div class="rcard"><p class="sub" style="margin:0">The recon pipeline is private: <a href="#recon">connect with the view token in the Recon tab</a>, then it shows here.</p></div>`;
@@ -1108,8 +1115,9 @@ function pipelineSection(){
   const fo = P.failovers || {};
   return `
   <div class="sec">Ingest <span class="sub">laptop · ops/ingest-loop.sh every 30 min</span></div>
-  <div class="tablewrap"><table><thead><tr><th>Step</th><th>Status</th><th class="num">Runs 24h</th><th class="num">Failed</th><th>Last run</th><th class="num">Took</th><th class="num">p50</th><th>Runs/h</th><th>What</th></tr></thead><tbody>
+  <div class="tablewrap"><table class="sxtbl"><thead><tr><th>Step</th><th>Status</th><th class="num">Runs 24h</th><th class="num">Failed</th><th>Last run</th><th class="num">Took</th><th class="num">p50</th><th>Runs/h</th><th>What</th></tr></thead><tbody>
     ${["scope-pull", "scope-sync", "ingest", "workspaces"].map(k => I[k] ? stepRow("i:" + k, k, I[k], stepNote[k]) : "").join("")}</tbody></table></div>
+  ${SX.open && SX.open.startsWith("i:") && I[SX.open.slice(2)] ? stepDetail(SX.open.slice(2), I[SX.open.slice(2)]) : ""}
 
   <div class="sec">Coordinator <span class="sub">feed → queue, merge ← queue, publish → dashboard · every 15 min</span></div>
   <div class="sgrid">
@@ -1163,7 +1171,11 @@ function viewSources(){
       ${platformsSection()}
       <div class="sec" style="margin-top:28px">Recon pipeline</div>
       ${pipelineSection()}`;
-    v.querySelectorAll(".srow").forEach(r => r.onclick = () => { SX.open = SX.open === r.dataset.k ? null : r.dataset.k; draw(); });
+    v.querySelectorAll(".sxrow").forEach(r => r.onclick = () => {
+      SX.open = SX.open === r.dataset.k ? null : r.dataset.k; draw();
+      const d = $("#sx-detail"); if (d) d.scrollIntoView({block: "nearest", behavior: "smooth"});
+    });
+    v.querySelectorAll("[data-close]").forEach(b => b.onclick = () => { SX.open = null; draw(); });
     const rf = $("#sx-refresh"); if (rf) rf.onclick = e => { e.preventDefault(); load(true); };
   };
   const load = async force => {
