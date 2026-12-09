@@ -370,6 +370,12 @@ const contestState = r => r.s === "judging" && r.L && now - r.L > STALE_JUDGING 
 
 let D = {status: null, catalog: null, latest: null, changes: null, from: "live", labels: {}};
 let PROG = [], LATEST = [], CHANGES = [], BY_URL = new Map(), BY_ID = new Map(), PROG_BY_URL = new Map();
+// What counts: a program that pays bounties AND has at least one bounty-eligible target in scope (unknown
+// scope trusts the bounty flag). VDPs and bounty programs whose every target is ineligible are noise.
+const PAYS = r => !!(r && r.b && (r.np > 0 || !r.na));
+// an activity entry is about a paying program (a program that just stopped paying still shows once)
+const ACT_PAYS = e => { if (e.kind === "BOUNTY" || e.kind === "HEALTH" || e.kind === "ARMED") return true;
+  const r = PROG_BY_URL.get(e.url); return !r || PAYS(r); };
 const SHARDS = new Map();  // shard number -> Promise of {program id: scope}; dropped whenever new data arrives
 let now = Date.now() / 1000;
 
@@ -418,7 +424,7 @@ function reward(r){
 const DEFAULTS = {
   programs: {q: "", plats: [], types: [], status: "live", bounty: true, contests: false, within: 0, reward: 0, rep: "", nofee: false, starred: false, sort: "listed", view: "grid", more: false},
   targets: {q: "", plats: [], types: [], within: 7, paid: true, why: ["new", "added", "paid"]},
-  activity: {q: "", plats: [], kinds: ["NEW", "SCOPE", "SCOPE-", "OPEN", "STATE", "BOUNTY", "GONE", "META"], within: 7},
+  activity: {q: "", plats: [], kinds: ["NEW", "SCOPE", "SCOPE-", "OPEN", "STATE", "BOUNTY", "GONE", "META"], within: 7, paying: true},
   contests: {plats: []},
 };
 let UI = JSON.parse(JSON.stringify(DEFAULTS));
@@ -448,8 +454,8 @@ const sinceNew = t => PREV_VISIT && t > PREV_VISIT;
 function renderSince(){
   const el = $("#since");
   if (!PREV_VISIT || !PROG.length) { el.innerHTML = ""; return; }
-  const progs = PROG.filter(r => !r.c && r.b && (sinceNew(r.F) || (sinceNew(r.L) && r.L <= now))).length;
-  const grew = PROG.filter(r => r.b && sinceNew(r.S)).length;
+  const progs = PROG.filter(r => !r.c && PAYS(r) && (sinceNew(r.F) || (sinceNew(r.L) && r.L <= now))).length;
+  const grew = PROG.filter(r => PAYS(r) && sinceNew(r.S)).length;
   const targets = LATEST.filter(e => sinceNew(e.t)).length;
   const changes = CHANGES.filter(e => sinceNew(e.t) && e.kind !== "HEALTH" && e.kind !== "ARMED").length;
   const days = Math.max(0.01, (now - PREV_VISIT) / DAY);
@@ -585,11 +591,11 @@ function renderLive(){
   el.title = `Watcher state as of ${new Date(u * 1000).toLocaleString()}`;
 }
 function renderStats(){
-  const liveBounty = PROG.filter(r => r.b && LIVE_STATES.has(r.s) && !r.c);
+  const liveBounty = PROG.filter(r => PAYS(r) && LIVE_STATES.has(r.s) && !r.c);
   const fresh = liveBounty.filter(r => now - r.L < 7 * DAY && r.L <= now).length;
   const t24 = LATEST.filter(e => now - e.t < DAY).length, t7 = LATEST.filter(e => now - e.t < 7 * DAY).length;
   const p24 = LATEST.filter(e => now - e.t < DAY && e.$).length;   // VDP / ineligible scope is not bounty scope
-  const c24 = CHANGES.filter(e => now - e.t < DAY && e.kind !== "HEALTH" && e.kind !== "ARMED").length;
+  const c24 = CHANGES.filter(e => now - e.t < DAY && e.kind !== "HEALTH" && e.kind !== "ARMED" && ACT_PAYS(e)).length;
   const src = Object.entries((D.status && D.status.sources) || {}).filter(([k]) => k !== "mirror");
   const okN = src.filter(([, s]) => !s.error).length;
   const tiles = [
@@ -610,9 +616,9 @@ function renderStats(){
 const VIEWS = [["programs", "Programs"], ["targets", "Latest targets"], ["activity", "Activity"], ["contests", "Contests"], ["sources", "Sources"], ["recon", "Recon"]];
 function renderTabs(cur){
   const n = {
-    programs: PROG.filter(r => r.b && LIVE_STATES.has(r.s) && !r.c).length,
-    targets: LATEST.filter(e => now - e.t < 7 * DAY).length,
-    activity: CHANGES.filter(e => now - e.t < DAY && e.kind !== "HEALTH" && e.kind !== "ARMED").length,
+    programs: PROG.filter(r => PAYS(r) && LIVE_STATES.has(r.s) && !r.c).length,
+    targets: LATEST.filter(e => now - e.t < 7 * DAY && e.$).length,
+    activity: CHANGES.filter(e => now - e.t < DAY && e.kind !== "HEALTH" && e.kind !== "ARMED" && ACT_PAYS(e)).length,
     contests: PROG.filter(r => r.c && (LIVE_STATES.has(r.s) || r.s === "upcoming")).length,
   };
   $("#tabs").innerHTML = VIEWS.map(([k, l]) =>
@@ -670,7 +676,7 @@ function progFilter(st, skip){
     if (!st.contests && r.c) return false;
     if (st.status === "live" && !(LIVE_STATES.has(r.s) || (st.contests && r.s === "upcoming"))) return false;
     if (st.status === "past" && !DEAD_STATES.has(r.s)) return false;
-    if (st.bounty && !r.b) return false;
+    if (st.bounty && !PAYS(r)) return false;
     if (cut && !(r.L >= cut)) return false;
     if (st.reward && r.usd < st.reward) return false;
     if (rep != null && r.m && r.m.rep != null && r.m.rep > rep) return false;
@@ -854,6 +860,7 @@ function activityFilter(st, skip){
   const ws = words(st.q), plats = new Set(st.plats), kinds = new Set(st.kinds), cut = st.within ? now - st.within * DAY : 0;
   return CHANGES.filter(e => {
     if (cut && e.t < cut) return false;
+    if (st.paying !== false && !ACT_PAYS(e)) return false;
     if (skip !== "plats" && plats.size && !plats.has(e.tag)) return false;
     const k = e.kind === "ARMED" ? "HEALTH" : e.kind;
     if (kinds.size && !kinds.has(k)) return false;
@@ -871,6 +878,7 @@ function viewActivity(){
     <div class="row">
       ${searchBox("aq", st.q, "Search changes…")}
       ${windowSelect("awithin", st.within, [[1, "Last 24 hours"], [7, "Last 7 days"], [30, "Last 30 days"], [0, "Everything kept"]])}
+      <label class="toggle" title="Programs that pay bounties with at least one bounty-eligible target"><input type="checkbox" id="apaying"${st.paying !== false ? " checked" : ""}>Paying programs only</label>
     </div>
     <div class="row"><span class="lbl">Change</span>${chipRow("kinds", kinds, st.kinds, kc, k => esc(KIND_LABEL[k]))}</div>
     ${plats.length ? `<div class="row"><span class="lbl">Platform</span>${chipRow("plats", plats, st.plats, platCounts, p => esc(label(p)))}</div>` : ""}
@@ -878,6 +886,7 @@ function viewActivity(){
   const rerender = () => { shown.activity = 60; viewActivity(); };
   $("#aq").oninput = debounce(e => { st.q = e.target.value; save(); shown.activity = 60; activityResults(); }, 140);
   $("#awithin").onchange = e => { st.within = +e.target.value; save(); rerender(); };
+  $("#apaying").onchange = e => { st.paying = e.target.checked; save(); rerender(); };
   wireChips(v, "kinds", st, "kinds", rerender);
   wireChips(v, "plats", st, "plats", rerender);
   activityResults();

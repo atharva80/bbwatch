@@ -216,6 +216,31 @@ check(sc and sc[0]["what"].endswith("· catch-up") and sc[0]["body"].startswith(
 evs = run(src, st)
 check(all("catch-up" not in (e.get("what") or "") for e in evs), "later polls are normal again")
 
+# 17 only paying programs (>=1 bounty-eligible target) push; the change log keeps everything
+vdp = w.program("JD", "https://x/jd", "open", False, assets=A(("*.jd.com", True, False)))
+allno = w.program("Nope", "https://x/n", "open", True, "$1,000", assets=A(("*.n.com", True, False)))
+payer = w.program("Pay", "https://x/p", "open", True, "$5,000", assets=A(("*.p.com", True, True), ("*.x.com", True, False)))
+unknown = w.program("Unk", "https://x/u", "open", True, "$500")
+check([w.pays(x) for x in (vdp, allno, payer, unknown)] == [False, False, True, True],
+      "pays: VDP no, all-ineligible no, >=1 paid yes, unknown scope trusts the flag")
+grow = lambda p, ident, b: dict(p, assets=dict(p["assets"], **A((ident, True, b))))
+ev_vdp = w.diff_program(fk, "jd", vdp, grow(vdp, "*.jd2.com", False))
+ev_pay = w.diff_program(fk, "p", payer, grow(payer, "*.p2.com", True))
+ev_stop = w.diff_program(fk, "p", payer, dict(payer, bounty=False))
+check(ev_vdp["pays"] is False and ev_pay["pays"] is True and ev_stop["pays"] is True,
+      "events carry pays; a program that just stopped paying still pushes once")
+check(w.new_event(fk, "jd", vdp)["pays"] is False and w.new_event(fk, "p", payer)["pays"] is True, "new programs too")
+pushed = []
+_pub, w.publish = w.publish, lambda m: pushed.append(m["title"])
+for e in (ev_vdp, ev_pay):
+    e["prio"] = max(e["prio"], w.MIN_PRIORITY)
+n = w.deliver({}, [ev_vdp, ev_pay, w.health("⚠️ test health", "x", 3, "warning")])
+w.publish = _pub
+check(n == 2 and not any("JD" in t for t in pushed) and any("Pay" in t for t in pushed) and any("health" in t for t in pushed),
+      f"VDP change is not pushed; paying change and health are ({pushed})")
+logged = json.load(open(w.CHANGES_FILE))["entries"]
+check(any(e["name"] == "JD" for e in logged) and "pays" not in logged[0], "change log keeps VDP entries, format unchanged")
+
 # 14 backoff: x2 per failure up to x8; a source blocked for good drops to every 30 min
 check([w.next_wait(60, f) for f in (0, 1, 2, 3, 59)] == [60, 120, 240, 480, 480], "backoff doubles to x8")
 check(w.next_wait(60, 60) == w.SLOW_EVERY and w.next_wait(3600, 100) == 3600 * 8,

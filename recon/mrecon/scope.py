@@ -41,6 +41,13 @@ def platform_allowed(program):
     return (program or "").split(":", 1)[0].lower() in DIST_PLATFORMS
 
 
+def catalog_pays(p):
+    """A catalog row (bbwatch dashboard.py) counts as paying: bounty flag AND at least one in-scope
+    bounty-eligible target (np); unknown scope (na=0) trusts the flag. VDPs and bounty programs whose
+    targets are all ineligible get no recon (user rule, 2026-12-09)."""
+    return bool(p.get("b")) and (int(p.get("np") or 0) > 0 or not int(p.get("na") or 0))
+
+
 def bounty_program_ids(store=None, catalog_path=None):
     """Open, bounty-paying program ids on DIST_PLATFORMS, from the local DB
     or a bbwatch catalog.json; None when neither is available."""
@@ -52,7 +59,7 @@ def bounty_program_ids(store=None, catalog_path=None):
         with open(catalog_path, "r", encoding="utf-8") as fh:
             cat = json.load(fh)
         return {p["id"] for p in cat.get("programs", [])
-                if p.get("id") and p.get("b") and (p.get("s") or "open") == "open"
+                if p.get("id") and catalog_pays(p) and (p.get("s") or "open") == "open"
                 and platform_allowed(p["id"])}
     return None
 
@@ -318,7 +325,7 @@ def sync(store, catalog_path, targets_path, wildcards_path, scope_dir=None,
     after = {}
 
     for pid, p in progs.items():
-        bounty = 1 if p.get("b") else 0
+        bounty = 1 if catalog_pays(p) else 0      # paying = >=1 bounty-eligible target
         status = p.get("s") or "unknown"
         active = max(int(p.get(k) or 0) for k in ("U", "S", "L"))
         store.q(

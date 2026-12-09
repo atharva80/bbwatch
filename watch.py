@@ -1275,6 +1275,15 @@ def paid(a, p):
     return a[1] is True or (a[1] is None and p["bounty"])
 
 
+def pays(p):
+    """A program worth pushing: it pays bounties and at least one in-scope target is bounty-eligible
+    (unknown scope trusts the bounty flag). VDPs and all-ineligible scopes stay on the dashboard only."""
+    if not p or not p.get("bounty"):
+        return False
+    a = p.get("assets")
+    return a is None or any(v and v[0] and paid(v, p) for v in a.values())
+
+
 def nice_state(s):
     return STATE_NAMES.get(s, str(s).replace("_", " ").capitalize())
 
@@ -1355,7 +1364,9 @@ def new_event(src, key, p):
     else:
         ins = sorted((k for k in a if a[k][0]), key=lambda k: (not paid(a[k], p), k))
         lines = [f"{plural(len(ins), 'target')} in scope:"] + [asset_line("•", k, a[k], p) for k in ins]
-    return event(src, p, "NEW", prio, f"new {'contest' if p.get('contest') else 'program'}", lines, "🆕")
+    e = event(src, p, "NEW", prio, f"new {'contest' if p.get('contest') else 'program'}", lines, "🆕")
+    e["pays"] = pays(p)
+    return e
 
 
 def diff_program(src, key, o, p, now_iso=None, adds=None, removed=None):
@@ -1419,12 +1430,16 @@ def diff_program(src, key, o, p, now_iso=None, adds=None, removed=None):
     if not kinds:
         return None
     prio, kind, what, emoji = max(kinds, key=lambda k: k[0])
-    return event(src, p, kind, prio, what, lines, emoji)
+    e = event(src, p, kind, prio, what, lines, emoji)
+    e["pays"] = pays(p) or pays(o)  # a program that just stopped paying is worth one last push
+    return e
 
 
 def gone_event(src, p):
-    return event(src, p, "GONE", 2, "no longer listed",
-                 ["⚠️ Gone from the public directory (closed, made private, or deleted)."], "⚠️")
+    e = event(src, p, "GONE", 2, "no longer listed",
+              ["⚠️ Gone from the public directory (closed, made private, or deleted)."], "⚠️")
+    e["pays"] = pays(p)
+    return e
 
 
 # ---------- diffing ----------
@@ -1529,7 +1544,7 @@ def diff_source(src, prev, new, book):
         if rm:
             removed_all[k] = rm
         if renamed_from and renamed_from != p.get("name"):
-            ev = e or event(src, p, "META", 2, f"renamed from {renamed_from}", [], "✏️")
+            ev = e or dict(event(src, p, "META", 2, f"renamed from {renamed_from}", [], "✏️"), pays=pays(p))
             if e:
                 ev["body"] = f"✏️ Renamed from {renamed_from}\n" + ev["body"]
             e = ev
@@ -1746,7 +1761,9 @@ def deliver(state, events):
     now = int(time.time())
     sent = {k: v for k, v in (state.get("sent") or {}).items() if now - v < DEDUP_FOR}
     fresh = []
-    for e in sorted((e for e in events if e["prio"] >= MIN_PRIORITY), key=lambda e: -e["prio"]):
+    # pushes: paying programs only (events without the flag — health, armed — always go)
+    for e in sorted((e for e in events if e["prio"] >= MIN_PRIORITY and e.get("pays", True)),
+                    key=lambda e: -e["prio"]):
         eid = hashlib.sha1(f"{e['title']}\n{e['body']}".encode()).hexdigest()[:16]
         if eid not in sent:  # a replayed poll (restored older state) must not re-push
             sent[eid] = now
