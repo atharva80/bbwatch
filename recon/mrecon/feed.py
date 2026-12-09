@@ -206,9 +206,17 @@ TOPUP_MAX = {"dns": 400, "probe": 2000, "check": 1000, "passive": 600,
 LOOKAHEAD = 48         # keep ~12 h (48 cycles of 15 min) of observed drain
                        # pending: the laptop is the only feeder, and remote
                        # workers must not run dry while it is off
-DAILY_UNITS = 9000     # enqueued units per UTC day: 9000 x ~7 = ~63k D1
+DAILY_UNITS = 9000     # enqueued units per UTC day on D1: 9000 x ~7 = ~63k
                        # row writes, leaving room for heartbeats, renewals,
                        # scope deltas and pruning under the 100k/day cap
+PRIMARY_DAILY_UNITS = 60000   # on the kratos primary (no quota): bounded by
+                              # what the workers drain, not by the database
+
+
+def daily_cap(stats):
+    """The feed's daily budget for the queue that answered /stats: kratos
+    reports mode "primary"; D1 (standby/failover) keeps the free-tier cap."""
+    return PRIMARY_DAILY_UNITS if (stats or {}).get("mode") == "primary" else DAILY_UNITS
 
 
 def _finished(by_status):

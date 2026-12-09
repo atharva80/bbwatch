@@ -51,6 +51,9 @@ jobs:
       WINDOW_MIN: ${{ inputs.minutes || '320' }}
       MASRECON_QUEUE: ${{ vars.QUEUE_URL }}
       MASRECON_QUEUE_TOKEN: ${{ secrets.QUEUE_TOKEN }}
+      # kratos primary (falls back to QUEUE_URL, the Worker + D1, when down)
+      MASRECON_PRIMARY: ${{ secrets.QUEUE_PRIMARY }}
+      MASRECON_PRIMARY_CA: ${{ secrets.QUEUE_PRIMARY_CA }}
       WORKER_ID: gha-${{ github.run_id }}-${{ matrix.shard }}
       BOOT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.shard }}
     steps:

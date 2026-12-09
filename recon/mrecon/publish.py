@@ -30,7 +30,7 @@ MAX_HOSTS = 300          # live hosts listed per program file
 MAX_LEADS = 200
 MAX_WILDCARDS = 300
 SERVICES = ("massrecon-coord", "massrecon-worker", "massrecon-ingest",
-            "massrecon-backup.timer")
+            "massrecon-replica", "massrecon-backup.timer")
 
 
 def program_file(pid):
@@ -322,7 +322,16 @@ def infra(store, root):
                    "targets": ["Cloudflare R2 massrecon-backup (7 nightly)",
                                "EC2 ~/massrecon-backup (2 nightly)"]},
         "laptop_worker_recent": dict(w),
+        "replica": _read_json(os.path.join(state, "replica.json")),
     }
+
+
+def _read_json(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
 
 
 # -- publish --------------------------------------------------------------------

@@ -632,14 +632,20 @@ class QueueError(RuntimeError):
     pass
 
 
+class QueueUnavailable(QueueError):
+    """The queue did not answer (network error, timeout or 5xx after
+    retries), as opposed to refusing the request (4xx)."""
+
+
 class QueueClient:
     """Client for serve.py and the Cloudflare Worker (same API)."""
 
-    def __init__(self, base_url, token, timeout=30, retries=3):
+    def __init__(self, base_url, token, timeout=30, retries=3, ssl_context=None):
         self.base = base_url.rstrip("/")
         self.token = token
         self.timeout = timeout
         self.retries = retries
+        self.ssl_context = ssl_context     # kratos: its own CA (see ssl_context())
 
     def _req(self, method, path, payload=None, headers=None, raw=None,
              auth=True, want_json=True):
@@ -657,7 +663,8 @@ class QueueClient:
             req = urllib.request.Request(url, data=data, method=method,
                                          headers=hdrs)
             try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                with urllib.request.urlopen(req, timeout=self.timeout,
+                                            context=self.ssl_context) as resp:
                     body = resp.read()
                     ctype = resp.headers.get("Content-Type", "")
                     if "json" in ctype:
@@ -676,8 +683,9 @@ class QueueClient:
                 last = f"HTTP {exc.code} {body.decode('utf-8', 'replace')[:300]}"
             except (urllib.error.URLError, OSError, TimeoutError) as exc:
                 last = exc
-            time.sleep(1 + attempt * 2)
-        raise QueueError(f"{method} {path}: {last}")
+            if attempt + 1 < self.retries:
+                time.sleep(1 + attempt * 2)
+        raise QueueUnavailable(f"{method} {path}: {last}")
 
     def claim(self, worker, kinds, max_units=1, lease_sec=900, boot_id=None):
         out = self._req("POST", "/claim", {"worker": worker, "kinds": list(kinds),
@@ -767,6 +775,160 @@ class QueueClient:
         url = item.get("url") or ("/artifact/" + urllib.parse.quote(item["key"]))
         return self._req("GET", url, auth=not url.startswith("http"),
                          want_json=False)
+
+
+def ssl_context(ca=None):
+    """TLS context trusting the system CAs plus `ca` (PEM text, or a path to
+    a PEM file): kratos serves a certificate from its own Caddy CA."""
+    import ssl
+    ctx = ssl.create_default_context()
+    ca = (ca or "").strip()
+    if ca:
+        if "-----BEGIN" in ca:
+            ctx.load_verify_locations(cadata=ca)
+        else:
+            ctx.load_verify_locations(cafile=os.path.expanduser(ca))
+    return ctx
+
+
+class FailoverQueue:
+    """kratos (primary) first, the Cloudflare Worker + D1 (standby) while
+    kratos does not answer. Same interface as QueueClient.
+
+    - A unit goes back (result/renew/offline) to the queue that handed it out.
+    - After a failover, kratos is tried again every RETRY_PRIMARY seconds.
+    - The worker registers with whichever queue it is talking to.
+    - Scope is written to both, so D1 can check claims during a failover;
+      D1 gets it without enqueueing (kratos enqueues, or D1 when kratos is out).
+    - Merge lists artifacts on kratos only: what D1 finished during a
+      failover reaches kratos through its drain (kratos/server.mjs).
+    - Recon dashboard data (PUT /recon/...) lives in R2, behind the Worker.
+    """
+
+    RETRY_PRIMARY = 300
+
+    def __init__(self, primary, standby, log=None):
+        self.primary, self.standby = primary, standby
+        self.base = primary.base           # merge cursor key
+        self.token = primary.token
+        self.log = log or (lambda msg: None)
+        self._down_until = 0.0
+        self._origin = {}                  # unit id -> client that leased it
+        self._reg = None                   # (worker, boot_id, kinds)
+        self._registered = set()
+        self._lock = threading.Lock()
+
+    @property
+    def active(self):
+        return self.standby if time.time() < self._down_until else self.primary
+
+    def _ensure_registered(self, c):
+        if self._reg and id(c) not in self._registered:
+            c.register(*self._reg)
+            self._registered.add(id(c))
+
+    def _call(self, name, *a, **kw):
+        c = self.active
+        if c is self.primary:
+            try:
+                self._ensure_registered(c)
+                return c, getattr(c, name)(*a, **kw)
+            except QueueUnavailable as exc:
+                with self._lock:
+                    if time.time() >= self._down_until:
+                        self.log(f"queue: kratos unreachable ({exc}); using the "
+                                 f"standby for {self.RETRY_PRIMARY}s")
+                    self._down_until = time.time() + self.RETRY_PRIMARY
+        c = self.standby
+        self._ensure_registered(c)
+        return c, getattr(c, name)(*a, **kw)
+
+    # --- worker -------------------------------------------------------------
+    def register(self, worker, boot_id, kinds=()):
+        self._reg = None
+        self._registered.clear()
+        c, out = self._call("register", worker, boot_id, kinds)
+        self._reg = (worker, boot_id, tuple(kinds))
+        self._registered.add(id(c))
+        return out
+
+    def heartbeat(self, worker, boot_id, stats=None):
+        return self._call("heartbeat", worker, boot_id, stats)[1]
+
+    def claim(self, worker, kinds, max_units=1, lease_sec=900, boot_id=None):
+        c, units = self._call("claim", worker, kinds, max_units, lease_sec, boot_id)
+        for u in units:
+            self._origin[u.id] = c
+        return units
+
+    def _owner(self, unit_id):
+        return self._origin.get(unit_id) or self.active
+
+    def result(self, unit_id, worker, status, counts=None, artifact=None, error=None):
+        out = self._owner(unit_id).result(unit_id, worker, status, counts=counts,
+                                          artifact=artifact, error=error)
+        self._origin.pop(unit_id, None)
+        return out
+
+    def renew(self, unit_id, worker, lease_sec=900, boot_id=None):
+        return self._owner(unit_id).renew(unit_id, worker, lease_sec, boot_id)
+
+    def offline(self, worker, boot_id, unit_ids=None):
+        # both when this process never registered (worker-ctl offline after a
+        # run): the worker may have leases on either
+        clients = [c for c in (self.primary, self.standby) if id(c) in self._registered]
+        clients = clients or [self.primary, self.standby]
+        out, errors = {"ok": True, "released": 0}, []
+        for c in clients:
+            ids = None if unit_ids is None else [
+                str(u) for u in unit_ids if self._origin.get(str(u), self.primary) is c]
+            try:
+                r = c.offline(worker, boot_id, ids)
+                out["released"] += int((r or {}).get("released", 0))
+            except QueueError as exc:
+                errors.append(exc)
+                self.log(f"queue: offline on {c.base}: {exc}")
+        if len(errors) == len(clients):
+            raise errors[-1]
+        return out
+
+    def upload(self, key, data, unit_id=None, worker=None):
+        c = self._origin.get(unit_id) if unit_id else None
+        if c is not None:
+            return c.upload(key, data, unit_id=unit_id, worker=worker)
+        return self._call("upload", key, data, unit_id=unit_id, worker=worker)[1]
+
+    # --- coordinator ----------------------------------------------------------
+    def stats(self):
+        return self._call("stats")[1]
+
+    def scope_get(self, program):
+        return self._call("scope_get", program)[1]
+
+    def enqueue(self, units):
+        return self._call("enqueue", units)[1]
+
+    def scope_post(self, secret, program, added=(), removed=(), version="",
+                   enqueue=True):
+        c, out = self._call("scope_post", secret, program, added, removed, version,
+                            enqueue)
+        if c is self.primary:
+            try:                       # D1 keeps scope current for failovers
+                self.standby.scope_post(secret, program, added, removed, version,
+                                        enqueue=False)
+            except QueueError as exc:
+                self.log(f"queue: scope copy to the standby failed: {exc}")
+        return out
+
+    def list_artifacts(self, after="", limit=500):
+        return self.primary.list_artifacts(after=after, limit=limit)
+
+    def download(self, item):
+        return self.primary.download(item)
+
+    def _req(self, method, path, *a, **kw):
+        c = self.standby if path.startswith("/recon/") else self.primary
+        return c._req(method, path, *a, **kw)
 
 
 def gz(data):

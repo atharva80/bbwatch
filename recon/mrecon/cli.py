@@ -197,6 +197,13 @@ def _queue(args, required=True):
         token = getattr(args, "token", None) or os.environ.get("MASRECON_QUEUE_TOKEN")
         if not token:
             raise SystemExit("--token or MASRECON_QUEUE_TOKEN required")
+        primary = os.environ.get("MASRECON_PRIMARY", "").strip()
+        if primary and primary.rstrip("/") != url.rstrip("/"):
+            from .queue import FailoverQueue, ssl_context
+            kq = QueueClient(primary, token, timeout=15, retries=2,
+                             ssl_context=ssl_context(os.environ.get("MASRECON_PRIMARY_CA")))
+            return FailoverQueue(kq, QueueClient(url, token),
+                                 log=lambda m: print(m, file=sys.stderr, flush=True))
         return QueueClient(url, token)
     if required or getattr(args, "local_db", None):
         return LocalQueue(_queue_path(args))
@@ -378,7 +385,8 @@ def cmd_coordinate(args):
                     plan = {k: feed.TOPUP_MIN.get(k, 10) for k in local}
                 else:
                     plan, prev = feed.plan_topup(st.get("units") or {}, kinds,
-                                                 prev, today, local)
+                                                 prev, today, local,
+                                                 daily=feed.daily_cap(st))
                     store.set_meta("topup_prev", json.dumps(prev))
                     store.commit()
                     last_snap = snap
@@ -434,6 +442,28 @@ def cmd_workspaces(args):
                       "subdomains": sum(p["subdomains"] for p in data["programs"].values()),
                       "live": sum(p["live"] for p in data["programs"].values())}, indent=1))
     store.close()
+    return 0
+
+
+def cmd_replica(args):
+    """Follow the kratos queue into state/queue-replica.db (see replica.py)."""
+    from . import replica
+    from .queue import QueueClient, ssl_context
+    url = args.primary or os.environ.get("MASRECON_PRIMARY")
+    token = os.environ.get("MASRECON_QUEUE_TOKEN")
+    if not url or not token:
+        raise SystemExit("replica needs MASRECON_PRIMARY and MASRECON_QUEUE_TOKEN")
+    client = QueueClient(url, token, timeout=60, retries=2,
+                         ssl_context=ssl_context(os.environ.get("MASRECON_PRIMARY_CA")))
+    state = os.path.join(os.path.dirname(os.path.abspath(args.db)), "state")
+    st = replica.run(os.path.join(state, "queue-replica.db"), client,
+                     interval=args.interval, once=args.once,
+                     status_path=os.path.join(state, "replica.json"),
+                     log=lambda m: print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                         m, flush=True))
+    if args.once:
+        _print_json(st)
+        return 0 if st.get("ok") else 1
     return 0
 
 
@@ -689,6 +719,13 @@ def build_parser():
     _queue_args(s)
     s.add_argument("--infra-only", action="store_true")
     s.set_defaults(func=cmd_publish)
+
+    s = sub.add_parser("replica", help="keep atom's copy of the kratos queue "
+                       "(state/queue-replica.db)")
+    s.add_argument("--primary", default=None, help="kratos URL (default $MASRECON_PRIMARY)")
+    s.add_argument("--interval", type=int, default=30)
+    s.add_argument("--once", action="store_true")
+    s.set_defaults(func=cmd_replica)
 
     s = sub.add_parser("workspaces", help="attribute ~/BB workspace recon to programs "
                        "(state/workspaces.json, merged into the dashboard)")
