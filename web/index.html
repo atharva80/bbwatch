@@ -1093,7 +1093,7 @@ function stepRow(key, name, v, extra){
     <td>${spark(v.hourly)}</td><td class="iss sub">${extra || ""}</td></tr>`;
 }
 function stepDetail(name, v){
-  return `<div class="sxdetail" id="sx-detail"><div class="hd">${esc(name)} · recent runs, newest first<button class="chip" data-close>close ✕</button></div><div class="sbox"><pre class="slog"><pre class="slog">${(v.recent || []).map(r =>
+  return `<div class="sxdetail" id="sx-detail"><div class="hd">${esc(name)} · recent runs, newest first<button class="chip" data-close>close ✕</button></div><div class="sbox"><pre class="slog">${(v.recent || []).map(r =>
       `<span class="t">${esc(fmtT(r.start))}</span>  ${r.ok ? `<span class="ok">ok</span>` : `<span class="f">FAILED ${esc(r.error || "")}</span>`}${r.warn ? ` <span class="w">(warnings)</span>` : ""}  ${r.dur != null ? fmtS(r.dur) : "running"}\n${(r.log || []).map(l => `    ${/fatal|error|Traceback|failed/i.test(l) ? `<span class="f">${esc(l)}</span>` : /unreachable|warn/i.test(l) ? `<span class="w">${esc(l)}</span>` : esc(l)}`).join("\n")}`).join("\n\n") || "no runs"}</pre></div></div>`;
 }
 function pipelineSection(){
