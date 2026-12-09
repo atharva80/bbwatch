@@ -1209,6 +1209,17 @@ function svcDot(s){ const st = s && s.state; return `<i class="dot ${st === "act
 function workerGroup(w){ return /^gha-/.test(w) ? "GitHub Actions" : /^lambda/.test(w) ? "AWS Lambda" : /^instabox/.test(w) ? "Instabox" : /^laptop/.test(w) ? "Laptop" : "Other"; }
 // the Worker's cron refreshes the snapshot every 15 min
 const stale = t => !t || now - t > 2700;
+// kratos (primary, SQLite) -> D1 (standby while kratos is unreachable) -> atom (copy)
+function queueBackends(st, inf){
+  const mode = st.mode || "d1", rp = inf.replica;
+  if (mode === "d1") return `<span>Database</span><b>Cloudflare D1</b>`;
+  const kUp = mode === "primary";
+  const sb = (st.standby || {}).totals || {};
+  const rpOk = rp && rp.ok && now - (rp.at || 0) < 600;
+  return `<span>kratos</span><b><i class="dot ${kUp ? "ok" : "bad"}"></i>${kUp ? "primary · serving" : `unreachable · last seen ${st.primary_at ? ago(st.primary_at) : "never"}`}</b>
+    <span>D1</span><b><i class="dot ${kUp ? "ok" : "warn"}"></i>${kUp ? `standby · ${num(sb.pending || 0)} pending, ${num(sb.leased || 0)} running` : "serving (failover)"}</b>
+    <span>atom copy</span><b><i class="dot ${rpOk ? "ok" : "bad"}"></i>${rp ? (rpOk ? `in sync · lag ${num(rp.lag || 0)} · ${ago(rp.synced_at || rp.at)}` : `behind · ${esc(rp.error || "laptop offline")}`) : "—"}</b>`;
+}
 function infraCards(){
   const inf = RC.infra || {}, st = RC.stats || {}, gen = isoT(inf.generated);
   const laptopUp = gen && now - gen < 1200;
@@ -1230,8 +1241,9 @@ function infraCards(){
     <span>Last backup</span><b>${bk.last_ok ? ago(isoT(bk.last_ok)) : "none yet"}</b>
   </div>${(co.recent_errors || []).length ? `<details style="margin-top:8px"><summary class="bad" style="cursor:pointer">${co.recent_errors.length} recent coordinator error${co.recent_errors.length > 1 ? "s" : ""}</summary>
     <pre class="mono sub" style="white-space:pre-wrap;margin:6px 0 0;font-size:11px">${esc(co.recent_errors.join("\n"))}</pre></details>` : ""}</div>
-  <div class="rcard"><h3>Queue (Cloudflare)</h3>${RC.qerr ? `<p class="bad" style="margin:0 0 8px">Queue unreachable: ${esc(RC.qerr)}${/quota|limit/i.test(RC.qerr) ? " (D1 free tier resets 00:00 UTC)" : ""}</p>` : ""}<div class="kv">
+  <div class="rcard"><h3>Queue</h3>${RC.qerr ? `<p class="bad" style="margin:0 0 8px">Queue unreachable: ${esc(RC.qerr)}${/quota|limit/i.test(RC.qerr) ? " (D1 free tier resets 00:00 UTC)" : ""}</p>` : ""}<div class="kv">
     <span>Status</span><b><i class="dot ${RC.qerr ? "bad" : stale(st.cached_at) ? "warn" : "ok"}"></i>${RC.qerr ? "down" : stale(st.cached_at) ? "snapshot stale" : "up"}</b>
+    ${queueBackends(st, inf)}
     <span>Pending</span><b>${num((st.active || {}).pending)}</b><span>Running</span><b>${num((st.active || {}).leased)}</b>
     <span>Finished</span><b>${num(tot("done"))}</b><span>Failed (2 d)</span><b>${num(tot("failed"))}</b>
     <span>Scope</span><b>${num(st.scope_programs)} programs</b>
