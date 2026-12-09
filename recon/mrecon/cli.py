@@ -203,7 +203,8 @@ def _queue(args, required=True):
             kq = QueueClient(primary, token, timeout=15, retries=2,
                              ssl_context=ssl_context(os.environ.get("MASRECON_PRIMARY_CA")))
             return FailoverQueue(kq, QueueClient(url, token),
-                                 log=lambda m: print(m, file=sys.stderr, flush=True))
+                                 log=lambda m: print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                                                     m, file=sys.stderr, flush=True))
         return QueueClient(url, token)
     if required or getattr(args, "local_db", None):
         return LocalQueue(_queue_path(args))

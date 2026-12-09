@@ -323,7 +323,16 @@ def infra(store, root):
                                "EC2 ~/massrecon-backup (2 nightly)"]},
         "laptop_worker_recent": dict(w),
         "replica": _read_json(os.path.join(state, "replica.json")),
+        "pipeline": _pipeline(state),
     }
+
+
+def _pipeline(state):
+    from . import observe
+    try:
+        return observe.pipeline(state)
+    except Exception as exc:          # observability must never break publishing
+        return {"error": f"{type(exc).__name__}: {exc}"[:300]}
 
 
 def _read_json(path):

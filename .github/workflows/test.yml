@@ -19,4 +19,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 tests/test_watch.py
       - run: python3 tests/test_query.py
-      - run: python3 -m py_compile watch.py dashboard.py query.py mcp_server.py deploy/box/serve.py
+      - run: python3 tests/test_sources.py
+      - run: python3 -m py_compile watch.py dashboard.py query.py mcp_server.py deploy/box/serve.py deploy/box/sources.py

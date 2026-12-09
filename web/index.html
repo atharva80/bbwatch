@@ -281,6 +281,24 @@ th.sort{cursor:pointer;user-select:none} th.sort:hover{color:var(--text)}
 .rform{display:grid;gap:8px;max-width:560px} .rform input{padding:8px 10px;border:1px solid var(--line-2);border-radius:8px;background:var(--panel);color:var(--text);font:inherit}
 .rform button{justify-self:start}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px}
+/* Sources: observability */
+.ticks{display:inline-flex;gap:1px;align-items:flex-end;height:16px;vertical-align:middle}
+.ticks i{display:block;width:3px;border-radius:1px;background:var(--good);opacity:.85}
+.ticks i.f{background:var(--bad)} .ticks i.e{background:var(--new)} .ticks i.n{background:var(--line-2)}
+.hb{display:block;width:100%;height:56px}
+.srow{cursor:pointer} .srow:hover td{background:var(--panel-2)}
+.srow.open td{background:var(--accent-weak)}
+.sdet td{background:var(--panel-2);padding:12px 14px}
+.sgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:10px}
+.sbox{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;min-width:0}
+.sbox h4{margin:0 0 6px;font-size:11.5px;font-weight:650;color:var(--faint);text-transform:uppercase;letter-spacing:.04em}
+.sbox table{font-size:12.5px} .sbox td,.sbox th{padding:4px 8px}
+.slog{max-height:320px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+.slog .f{color:var(--bad)} .slog .w{color:var(--warn)} .slog .t{color:var(--faint)}
+.sec{margin:22px 0 8px;font-size:13px;font-weight:650;display:flex;align-items:center;gap:10px}
+.sec .sub{font-weight:400}
+.hl{display:inline-flex;align-items:center;gap:5px;font-size:12px;padding:1px 8px;border-radius:999px;background:var(--panel-2);white-space:nowrap}
+.hl.ok{background:rgba(23,138,73,.12)} .hl.bad{background:rgba(192,58,51,.13)} .hl.warnc{background:rgba(169,106,18,.13)}
 </style>
 </head>
 <body>
@@ -914,22 +932,248 @@ function viewContests(){
 }
 
 /* ---------- Sources ---------- */
+/* Observability for every source: the 15 platform watchers (the box parses the watcher's journal into
+   /sources.json: polls, latency, events, error classes, warnings, the poll log) and, with the recon view
+   token, the recon pipeline (the laptop's infra report: ingest steps, coordinator, workers, queue). */
+const SX = {data: null, at: 0, err: "", open: null, timer: null, loading: false};
+const SX_URL = LOCAL || (location.hostname.endsWith("github.io") && !BOX) ? null
+  : (location.hostname.endsWith("github.io") ? BOX : "") + "sources.json";
+async function sxLoad(force){
+  if (!SX_URL || SX.loading) return;
+  if (!force && SX.data && Date.now() - SX.at < 55000) return;
+  SX.loading = true;
+  try {
+    const r = await fetch(SX_URL, {cache: "no-store"});
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    SX.data = await r.json(); SX.err = ""; SX.at = Date.now();
+  } catch (e) { SX.err = String(e.message || e); }
+  finally { SX.loading = false; }
+}
+const fmtS = x => x == null ? "—" : x >= 3600 ? `${(x / 3600).toFixed(1)}h` : x >= 60 ? `${Math.round(x / 60)}m` : `${(+x).toFixed(x < 10 ? 1 : 0)}s`;
+const fmtT = t => t ? new Date(t * 1000).toLocaleString([], {month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit"}) : "—";
+const hlth = h => ({ok: ["ok", "healthy"], degraded: ["warnc", "degraded"], failing: ["bad", "failing"], idle: ["", "no polls"]}[h] || ["", h]);
+function ticks(polls, n = 60){
+  const ps = (polls || []).slice(0, n).reverse();
+  const mx = Math.max(1, ...ps.filter(p => p.ok).map(p => p.dt || 0));
+  const pad = Math.max(0, n - ps.length);
+  return `<span class="ticks" title="last ${ps.length} polls, oldest left · height = duration · red failed · purple had changes">${'<i class="n" style="height:3px"></i>'.repeat(pad)}${ps.map(p =>
+    `<i class="${p.ok ? (p.ev ? "e" : "") : "f"}" style="height:${p.ok ? Math.max(3, Math.round(16 * (p.dt || 0) / mx)) : 16}px" title="${esc(fmtT(p.t))} · ${p.ok ? `${fmtS(p.dt)} · ${p.n} programs · ${p.ev || 0} events` : esc(p.err || "failed")}"></i>`).join("")}</span>`;
+}
+// 24 hourly bars: ok (green) stacked under failed (red), optional line of a third series
+function hbars(hourly, okK = "ok", failK = "fail", evK = "ev"){
+  const H = hourly || [], W = 24 * 10, mx = Math.max(1, ...H.map(h => (h[okK] || 0) + (h[failK] || 0)));
+  const emx = Math.max(1, ...H.map(h => h[evK] || 0));
+  const bars = H.map((h, i) => {
+    const ok = 48 * (h[okK] || 0) / mx, f = 48 * (h[failK] || 0) / mx;
+    const tip = `${new Date(h.t * 1000).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit"})} · ${h[okK] || 0} ok · ${h[failK] || 0} failed${h[evK] ? ` · ${h[evK]} events` : ""}${h.dt != null ? ` · p50 ${fmtS(h.dt)}` : ""}`;
+    return `<g><title>${esc(tip)}</title><rect x="${i * 10 + 1}" y="${50 - ok}" width="8" height="${ok}" fill="var(--good)" opacity=".75"/>` +
+      `<rect x="${i * 10 + 1}" y="${50 - ok - f}" width="8" height="${f}" fill="var(--bad)" opacity=".85"/>` +
+      (h[evK] ? `<circle cx="${i * 10 + 5}" cy="${50 - 46 * h[evK] / emx}" r="2.2" fill="var(--new)"/>` : "") + `</g>`;
+  }).join("");
+  return `<svg class="hb" viewBox="0 0 ${W} 56" preserveAspectRatio="none">${bars}<line x1="0" y1="50.5" x2="${W}" y2="50.5" stroke="var(--line-2)"/></svg>
+    <div class="sub" style="display:flex;justify-content:space-between;font-size:10.5px"><span>24h ago</span><span>now</span></div>`;
+}
+function spark(arr, color = "var(--accent)"){
+  const a = arr || [], mx = Math.max(1, ...a), W = a.length * 4 || 4;
+  return `<svg viewBox="0 0 ${W} 16" style="width:96px;height:16px;vertical-align:middle" preserveAspectRatio="none">${a.map((v, i) =>
+    `<rect x="${i * 4}" y="${16 - 15 * v / mx}" width="3" height="${15 * v / mx}" fill="${color}"><title>${v}</title></rect>`).join("")}</svg>`;
+}
+function platRow(k, s, st){
+  const [cls, txt] = hlth(s.health), open = SX.open === k;
+  const name = k === "mirror" ? `<b>Mirror</b> <span class="sub">cross-check</span>` : platChip(k);
+  const issue = s.health === "failing" || s.health === "degraded"
+    ? `<span class="bad">${esc(Object.keys(s.errors || {})[0] || "failing")}</span> · ${num(s.fails_in_a_row)}× in a row${s.failing_since ? ` · since ${s.failing_before_window ? "before " : ""}${ago(s.failing_since)}` : ""}`
+    : Object.entries(s.warnings || {}).map(([w, v]) => `<span class="warnc">${esc(w.replace(/_/g, " "))} ${num(v.count)}</span>`).join(" · ");
+  return `<tr class="srow${open ? " open" : ""}" data-k="${esc(k)}"><td class="nw">${name}</td>
+    <td class="nw"><span class="hl ${cls}"><i class="dot ${cls === "warnc" ? "warn" : cls}"></i>${txt}</span></td>
+    <td class="num">${s.programs != null ? num(s.programs) : "—"}</td>
+    <td class="nw sub">every ${fmtS(s.every)}</td>
+    <td class="nw">${s.last_poll ? ago(s.last_poll) : "—"}</td>
+    <td class="num ${s.success_24h != null && s.success_24h < 90 ? "bad" : ""}">${s.success_24h != null ? s.success_24h + "%" : "—"}</td>
+    <td class="num">${num(s.polls_24h)}${s.fail_24h ? ` <span class="bad">(${num(s.fail_24h)} ✗)</span>` : ""}</td>
+    <td class="num nw">${fmtS(s.dt.p50)} / ${fmtS(s.dt.p95)}</td>
+    <td class="num">${s.events_24h ? `<b style="color:var(--new)">${num(s.events_24h)}</b>` : "0"}</td>
+    <td class="nw">${ticks(s.recent)}</td>
+    <td class="sub" style="max-width:300px">${issue}</td></tr>
+    ${open ? `<tr class="sdet"><td colspan="11">${platDetail(k, s)}</td></tr>` : ""}`;
+}
+function platDetail(k, s){
+  const errs = Object.entries(s.errors || {}), warns = Object.entries(s.warnings || {});
+  return `<div class="sgrid">
+    <div class="sbox" style="grid-column:1/-1"><h4>Last 24 hours · polls per hour (green ok, red failed, purple = changes found)</h4>${hbars(s.hourly)}</div>
+    <div class="sbox"><h4>Now</h4><div class="rcard" style="border:0;box-shadow:none;padding:0"><div class="kv">
+      <span>Health</span><b>${hlth(s.health)[1]}${s.fails_in_a_row ? ` · ${num(s.fails_in_a_row)} fails in a row` : ""}</b>
+      <span>Cadence</span><b>every ${fmtS(s.every)}${s.fails_in_a_row ? " (backs off ×2…×8 while failing)" : ""}</b>
+      <span>Last poll</span><b>${fmtT(s.last_poll)} (${fmtS(s.dt.last)})</b>
+      <span>Last good poll</span><b>${s.last_ok ? `${fmtT(s.last_ok)} · ${ago(s.last_ok)}` : s.ok_at ? `${fmtT(s.ok_at)} · ${ago(s.ok_at)}` : "none in 24h"}</b>
+      ${s.failing_since ? `<span>Failing since</span><b class="bad">${s.failing_before_window ? "before " : ""}${fmtT(s.failing_since)}</b>` : ""}
+      <span>Programs</span><b>${s.programs != null ? num(s.programs) : "—"}${s.programs_range && s.programs_range[0] !== s.programs_range[1] ? ` (24h range ${num(s.programs_range[0])}–${num(s.programs_range[1])})` : ""}</b>
+      <span>Changes found</span><b>${num(s.events_1h)} last hour · ${num(s.events_24h)} in 24h${s.last_event_poll ? ` · last ${ago(s.last_event_poll)}` : ""}</b>
+      <span>Polls</span><b>${num(s.polls_1h)} last hour (${num(s.fail_1h)} failed) · ${num(s.polls_24h)} in 24h</b>
+      <span>Duration</span><b>avg ${fmtS(s.dt.avg)} · p50 ${fmtS(s.dt.p50)} · p95 ${fmtS(s.dt.p95)} · max ${fmtS(s.dt.max)}</b>
+      ${s.mirror ? `<span>Mirror check</span><b>${num(s.mirror.checked)} cross-checked · <span class="${s.mirror.behind ? "warnc" : ""}">${num(s.mirror.behind)} behind</span> · ${ago(s.mirror.t)}</b>` : ""}
+    </div></div></div>
+    <div class="sbox"><h4>Errors (24h) · ${num(s.fail_24h)}</h4>${errs.length ? `<table><thead><tr><th>Class</th><th class="num">Count</th><th>First</th><th>Last</th></tr></thead><tbody>${errs.map(([c, e]) =>
+      `<tr><td class="bad nw">${esc(c)}</td><td class="num">${num(e.count)}</td><td class="nw">${ago(e.first)}</td><td class="nw">${ago(e.last)}</td></tr><tr><td colspan="4" class="mono sub" style="overflow-wrap:anywhere">${esc(e.sample)}</td></tr>`).join("")}</tbody></table>` : `<p class="sub ok" style="margin:0">No failed polls in 24h.</p>`}</div>
+    <div class="sbox"><h4>Warnings (24h)</h4>${warns.length ? `<table><tbody>${warns.map(([w, v]) =>
+      `<tr><td class="warnc">${esc(w.replace(/_/g, " "))}</td><td class="num">${num(v.count)}×${v.sum ? ` · ${num(v.sum)} total` : ""}</td><td class="nw">${ago(v.last)}</td></tr>`).join("")}</tbody></table>
+      <pre class="slog" style="margin-top:8px;max-height:160px">${(s.warn_recent || []).slice().reverse().map(w => `<span class="t">${esc(fmtT(w.t))}</span> <span class="w">${esc(w.msg)}</span>`).join("\n")}</pre>` : `<p class="sub" style="margin:0">None: no partial listings, GraphQL errors or failed scope fetches.</p>`}</div>
+    <div class="sbox" style="grid-column:1/-1"><h4>Poll log · newest first · last ${(s.recent || []).length}</h4>
+      <pre class="slog">${(s.recent || []).map(p => `<span class="t">${esc(fmtT(p.t))}</span>  ${p.ok
+        ? `<span class="ok">ok  </span> ${fmtS(p.dt).padStart(6)}  ${String(p.n).padStart(5)} programs  ${p.ev ? `<b style="color:var(--new)">${p.ev} events</b>` : "0 events"}${p.baseline ? "  (baseline)" : ""}${p.note ? "  " + esc(p.note) : ""}`
+        : `<span class="f">FAIL ${fmtS(p.dt).padStart(6)}  #${p.streak} in a row  ${esc(p.err)}</span>`}`).join("\n") || "no polls in the last 24h"}</pre></div>
+  </div>`;
+}
+function platformsSection(){
+  const X = SX.data;
+  if (!X) {   // the box is not reachable: the watcher's summary from status.json only
+    const src = Object.entries((D.status && D.status.sources) || {}).sort((a, b) => a[0].localeCompare(b[0]));
+    return `<p class="sub">Detailed poll metrics come from the box${SX.err ? ` (<span class="bad">${esc(SX.err)}</span>)` : SX_URL ? " (loading…)" : " (not available on this copy)"}. Summary from the last sync:</p>
+    <div class="tablewrap"><table><thead><tr><th>Source</th><th>Health</th><th class="num">Programs</th><th>Last good poll</th><th>Note</th></tr></thead><tbody>${src.map(([k, s]) =>
+      `<tr><td>${k === "mirror" ? "Mirror" : platChip(k)}</td><td class="${s.error ? "bad" : "ok"}">${s.error ? `failing · ${s.fails}×` : "healthy"}</td><td class="num">${num(s.programs)}</td><td>${s.ok_at ? ago(s.ok_at) : "—"}</td><td class="sub">${esc(s.error || "")}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+  const ord = {failing: 0, degraded: 1, idle: 2, ok: 3};
+  const rows = Object.entries(X.sources).sort((a, b) => (ord[a[1].health] - ord[b[1].health]) || (a[0] === "mirror") - (b[0] === "mirror") || a[0].localeCompare(b[0]));
+  return `<div class="tablewrap"><table><thead><tr><th>Source</th><th>Health</th><th class="num">Programs</th><th>Cadence</th><th>Last poll</th><th class="num">Success 24h</th><th class="num">Polls 24h</th><th class="num">p50 / p95</th><th class="num">Changes 24h</th><th>Last 60 polls</th><th>Issues</th></tr></thead>
+    <tbody>${rows.map(([k, s]) => platRow(k, s)).join("")}</tbody></table></div>
+    <p class="sub" style="font-size:12px">Click a source for its hourly chart, error classes, warnings and full poll log.</p>`;
+}
+function watcherCard(){
+  const X = SX.data; if (!X) return "";
+  const w = X.watcher || {}, srcs = Object.values(X.sources), st = X.status || {};
+  const bad = srcs.filter(s => s.health === "failing").length, deg = srcs.filter(s => s.health === "degraded").length;
+  const polls = srcs.reduce((a, s) => a + s.polls_24h, 0), oks = srcs.reduce((a, s) => a + s.ok_24h, 0);
+  const pend = (st.outbox || 0);
+  return `<div class="rgrid">
+  <div class="rcard"><h3>Platforms</h3><div class="kv">
+    <span>Healthy</span><b class="${bad ? "bad" : "ok"}">${srcs.length - bad - deg} / ${srcs.length}</b>
+    ${bad ? `<span>Failing</span><b class="bad">${srcs.filter(s => s.health === "failing").map(s => esc(s.label)).join(", ")}</b>` : ""}
+    ${deg ? `<span>Degraded</span><b class="warnc">${srcs.filter(s => s.health === "degraded").map(s => esc(s.label)).join(", ")}</b>` : ""}
+    <span>Polls 24h</span><b>${num(polls)} · ${polls ? (100 * oks / polls).toFixed(1) : 0}% ok</b>
+    <span>Changes found 24h</span><b>${num(srcs.reduce((a, s) => a + s.events_24h, 0))}</b>
+  </div></div>
+  <div class="rcard"><h3>Watcher process (box)</h3><div class="kv">
+    <span>Running since</span><b>${w.started ? `${fmtT(w.started)} · ${ago(w.started)}` : "before the 24h window"}</b>
+    <span>Restarts 24h</span><b>${num(w.restarts_24h)}</b>
+    <span>Last log line</span><b>${w.last_line ? ago(w.last_line) : "—"}</b>
+    <span>State saved</span><b>${st.updated ? ago(isoT(st.updated)) : "—"}</b>
+    <span>Pushes queued</span><b class="${pend ? "warnc" : ""}">${num(pend)}${st.outbox_since ? ` · since ${ago(st.outbox_since)}` : ""}</b>
+    <span>Push / sync / ping failures</span><b class="${(w.push_failed || {}).count || (w.state_sync_failed || {}).count ? "warnc" : ""}">${num((w.push_failed || {}).count)} / ${num((w.state_sync_failed || {}).count)} / ${num((w.healthcheck_failed || {}).count)}</b>
+  </div>${[...((w.push_failed || {}).recent || []), ...((w.state_sync_failed || {}).recent || [])].length ? `<pre class="slog" style="margin-top:8px;max-height:110px">${[...((w.push_failed || {}).recent || []), ...((w.state_sync_failed || {}).recent || [])].map(r => `<span class="t">${esc(fmtT(r.t))}</span> <span class="w">${esc(r.msg)}</span>`).join("\n")}</pre>` : ""}</div>
+  ${reconSummaryCard()}</div>`;
+}
+/* ----- recon pipeline (laptop infra report + queue stats, view token) ----- */
+function reconSummaryCard(){
+  if (!RC.base || !RC.tok) return `<div class="rcard"><h3>Recon pipeline</h3><p class="sub" style="margin:0">Private. <a href="#recon">Connect in the Recon tab</a> to see ingest, coordinator, workers and queue here.</p></div>`;
+  const inf = RC.infra || {}, st = RC.stats || {}, P = inf.pipeline || {};
+  const gen = isoT(inf.generated), up = gen && now - gen < 1200;
+  const ws = (st.workers || []).filter(w => now - (w.last_seen || 0) < 2100);
+  const ing = P.ingest || {}, ingBad = Object.entries(ing).filter(([, v]) => v.fail_24h);
+  return `<div class="rcard"><h3>Recon pipeline</h3><div class="kv">
+    <span>Laptop</span><b class="${up ? "ok" : "bad"}">${up ? "online" : "offline"} · report ${gen ? ago(gen) : "never"}</b>
+    <span>Queue</span><b class="${RC.qerr ? "bad" : st.mode === "failover" ? "warnc" : "ok"}">${RC.qerr ? "unreachable" : st.mode === "primary" ? "kratos (primary)" : st.mode === "failover" ? "D1 (failover)" : "D1"} · ${num((st.active || {}).pending)} pending · ${num((st.active || {}).leased)} running</b>
+    <span>Workers active</span><b>${ws.length}</b>
+    <span>Ingest failures 24h</span><b class="${ingBad.length ? "warnc" : "ok"}">${ingBad.length ? ingBad.map(([k, v]) => `${esc(k)} ${v.fail_24h}`).join(", ") : "none"}</b>
+    <span>Failovers 24h</span><b class="${(P.failovers || {}).count_24h ? "warnc" : ""}">${num((P.failovers || {}).count_24h)}</b>
+  </div></div>`;
+}
+function stepRow(key, name, v, extra){
+  const open = SX.open === key, bad = !!v.fail_24h, last = (v.recent || [])[0];
+  const status = v.running ? `<span class="hl"><i class="dot warn"></i>running · ${ago(v.last_start)}</span>`
+    : last && !last.ok ? `<span class="hl bad"><i class="dot bad"></i>failed · ${esc(last.error || "")}</span>`
+    : v.last_start ? `<span class="hl ok"><i class="dot ok"></i>ok${last && last.warn ? " (warnings)" : ""}</span>` : `<span class="hl">never</span>`;
+  return `<tr class="srow${open ? " open" : ""}" data-k="${esc(key)}"><td class="nw"><b>${esc(name)}</b></td><td class="nw">${status}</td>
+    <td class="num">${num(v.runs_24h)}</td><td class="num ${bad ? "bad" : ""}">${num(v.fail_24h)}</td>
+    <td class="nw">${v.last_start ? ago(v.last_start) : "—"}</td><td class="num">${fmtS(v.last_dur)}</td><td class="num">${fmtS(v.dur_p50)}</td>
+    <td>${spark(v.hourly)}</td><td class="sub" style="max-width:340px">${extra || ""}</td></tr>
+    ${open ? `<tr class="sdet"><td colspan="9"><div class="sbox"><h4>Recent runs · newest first</h4><pre class="slog">${(v.recent || []).map(r =>
+      `<span class="t">${esc(fmtT(r.start))}</span>  ${r.ok ? `<span class="ok">ok</span>` : `<span class="f">FAILED ${esc(r.error || "")}</span>`}${r.warn ? ` <span class="w">(warnings)</span>` : ""}  ${r.dur != null ? fmtS(r.dur) : "running"}\n${(r.log || []).map(l => `    ${/fatal|error|Traceback|failed/i.test(l) ? `<span class="f">${esc(l)}</span>` : /unreachable|warn/i.test(l) ? `<span class="w">${esc(l)}</span>` : esc(l)}`).join("\n")}`).join("\n\n") || "no runs"}</pre></div></td></tr>` : ""}`;
+}
+function pipelineSection(){
+  if (!RC.base || !RC.tok) return `<div class="rcard"><p class="sub" style="margin:0">The recon pipeline is private: <a href="#recon">connect with the view token in the Recon tab</a>, then it shows here.</p></div>`;
+  const inf = RC.infra || {}, P = inf.pipeline;
+  if (!P) return `<div class="rcard"><p class="sub" style="margin:0">${RC.err ? `<span class="bad">${esc(RC.err)}</span>` : "Waiting for the laptop's next report (every 15 min)."}</p></div>`;
+  if (P.error) return `<div class="rcard bad">${esc(P.error)}</div>`;
+  const I = P.ingest || {}, C = P.coordinator || {}, W = P.worker || {}, st = RC.stats || {};
+  const sync = (I["scope-sync"] || {}).result || {};
+  const stepNote = {
+    "scope-pull": "bbwatch's scope state (git pull of the state branch)",
+    "scope-sync": sync.programs ? `${num(sync.programs)} programs · ${num(sync.assets)} assets · +${num((sync.delta || {}).added)} added · ${num((sync.published_delta || {}).enqueued)} units enqueued` : "scope → DB → queue",
+    "ingest": "bbpipe / btd / artifact imports into the DB",
+    "workspaces": "~/BB + ~/massxss recon (every 6 h)"};
+  const feed = C.feed || {}, merge = C.merge || {}, pub = C.publish || {};
+  const chips = o => Object.entries(o || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span class="lt">${esc(k)} ${num(v)}</span>`).join("");
+  const kinds = Object.entries(W.kinds || {});
+  const fleet = (st.workers || []).slice().sort((a, b) => (b.last_seen || 0) - (a.last_seen || 0));
+  const fo = P.failovers || {};
+  return `
+  <div class="sec">Ingest <span class="sub">laptop · ops/ingest-loop.sh every 30 min</span></div>
+  <div class="tablewrap"><table><thead><tr><th>Step</th><th>Status</th><th class="num">Runs 24h</th><th class="num">Failed</th><th>Last run</th><th class="num">Took</th><th class="num">p50</th><th>Runs/h</th><th>What</th></tr></thead><tbody>
+    ${["scope-pull", "scope-sync", "ingest", "workspaces"].map(k => I[k] ? stepRow("i:" + k, k, I[k], stepNote[k]) : "").join("")}</tbody></table></div>
+
+  <div class="sec">Coordinator <span class="sub">feed → queue, merge ← queue, publish → dashboard · every 15 min</span></div>
+  <div class="sgrid">
+    <div class="sbox"><h4>Feed · ${num(feed.runs_24h)} runs · last ${feed.last ? ago(feed.last) : "—"}</h4>
+      <div style="margin-bottom:6px">${chips(feed.units_24h) || '<span class="sub">nothing fed in 24h</span>'}</div>
+      ${hbars((feed.hourly_units || []).map((v, i) => ({t: now - (24 - i) * 3600, ok: v})), "ok", "fail")}<div class="sub" style="font-size:11px">units fed per hour</div></div>
+    <div class="sbox"><h4>Merge · ${num(merge.merged_24h)} results in 24h · ${num(merge.errors_24h)} errors</h4>
+      <div style="margin-bottom:6px">${chips(merge.ops_24h)}</div>
+      ${hbars((merge.hourly_merged || []).map((v, i) => ({t: now - (24 - i) * 3600, ok: v})), "ok", "fail")}<div class="sub" style="font-size:11px">results merged per hour · last ${merge.last ? ago(merge.last) : "—"}</div></div>
+    <div class="sbox"><h4>Errors 24h · ${num((C.errors || {}).count_24h)}</h4>${((C.errors || {}).recent || []).length ? `<pre class="slog" style="max-height:200px">${C.errors.recent.map(e => `<span class="t">${esc(fmtT(e.t))}</span> <span class="f">${esc(e.msg)}</span>`).join("\n")}</pre>` : `<p class="ok sub" style="margin:0">none</p>`}
+      <h4 style="margin-top:10px">Publish · ${num(pub.runs_24h)} runs · last ${pub.last ? ago(pub.last) : "—"}</h4></div>
+  </div>
+
+  <div class="sec">Laptop worker <span class="sub">per job type, last 24 h</span></div>
+  <div class="tablewrap"><table><thead><tr><th>Kind</th><th class="num">Done 1h</th><th class="num">Done 24h</th><th class="num">Failed</th><th class="num">Cancelled</th><th class="num">p50 / p95</th><th class="num">Tool timeouts</th><th class="num">Dropped targets</th><th>Done/h</th></tr></thead><tbody>
+    ${kinds.map(([k, v]) => `<tr><td><b>${esc(k)}</b></td><td class="num">${num(v.done_1h)}</td><td class="num">${num(v.done_24h)}</td><td class="num ${v.failed_24h ? "bad" : ""}">${num(v.failed_24h)}</td><td class="num">${num(v.cancelled_24h)}</td><td class="num nw">${fmtS(v.elapsed_p50)} / ${fmtS(v.elapsed_p95)}</td><td class="num ${v.timed_out_24h ? "warnc" : ""}">${num(v.timed_out_24h)}</td><td class="num">${num(v.dropped_24h)}</td><td>${spark(v.hourly)}</td></tr>`).join("") || `<tr><td colspan="9" class="sub">no jobs in 24h</td></tr>`}</tbody></table></div>
+  <div class="sgrid" style="margin-top:10px">
+    <div class="sbox"><h4>Busiest programs (24h)</h4>${(W.top_programs || []).map(([p, n]) => `<span class="lt">${esc(p)} ${num(n)}</span>`).join("") || '<span class="sub">—</span>'}
+      <h4 style="margin-top:10px">Worker events 24h</h4>${chips(W.events_24h) || '<span class="sub ok">none</span>'}</div>
+    <div class="sbox"><h4>Recent worker errors</h4>${(W.recent_errors || []).length ? `<pre class="slog" style="max-height:200px">${W.recent_errors.map(e => `<span class="t">${esc(fmtT(e.t))}</span> <span class="f">${esc(e.unit ? e.unit + ": " : "")}${esc(e.err)}</span>`).join("\n")}</pre>` : '<p class="sub ok" style="margin:0">none</p>'}</div>
+  </div>
+
+  <div class="sec">Queue <span class="sub">kratos primary · D1 standby · atom copy</span></div>
+  <div class="sgrid">
+    <div class="sbox"><div class="rcard" style="border:0;box-shadow:none;padding:0"><div class="kv">${queueBackends(st, inf)}
+      <span>Pending / running</span><b>${num((st.active || {}).pending)} / ${num((st.active || {}).leased)}</b>
+      <span>Finished</span><b>${num((st.totals || {}).done)}</b></div></div></div>
+    <div class="sbox"><h4>Failovers to D1 · ${num(fo.count_24h)} in 24h</h4>${spark(fo.hourly, "var(--warn)")}
+      ${(fo.recent || []).length ? `<pre class="slog" style="max-height:150px;margin-top:6px">${fo.recent.map(r => `<span class="t">${esc(fmtT(r.t))}</span> ${esc(r.log)}: <span class="w">${esc(r.msg)}</span>`).join("\n")}</pre>` : ""}</div>
+    <div class="sbox"><h4>atom replica log</h4><pre class="slog" style="max-height:150px">${(P.replica_log || []).map(esc).join("\n") || "—"}</pre></div>
+  </div>
+
+  <div class="sec">Worker fleet <span class="sub">${num(fleet.filter(w => now - (w.last_seen || 0) < 2100).length)} active</span></div>
+  <div class="tablewrap"><table><thead><tr><th>Worker</th><th>Type</th><th>Status</th><th>Seen</th><th class="num">Claimed</th><th class="num">Done</th><th class="num">Failed</th><th>Kinds</th></tr></thead><tbody>
+    ${fleet.slice(0, 40).map(w => { const act = now - (w.last_seen || 0) < 2100; return `<tr><td class="mono">${esc(w.worker)}</td><td>${workerGroup(w.worker)}</td><td class="nw"><i class="dot ${act ? (w.status === "online" ? "ok" : "warn") : ""}"></i>${esc(w.status)}${!act ? " · idle" : ""}</td><td class="nw">${ago(w.last_seen)}</td><td class="num">${num(w.claimed)}</td><td class="num">${num(w.completed)}</td><td class="num ${w.failed ? "bad" : ""}">${num(w.failed)}</td><td class="sub">${esc(w.kinds || "")}</td></tr>`; }).join("")}</tbody></table></div>
+
+  <div class="sec">Laptop services & backups</div>
+  <div class="sgrid">
+    <div class="sbox"><div class="rcard" style="border:0;box-shadow:none;padding:0"><div class="kv">${Object.entries(inf.services || {}).map(([k, s]) => `<span>${esc(k.replace("massrecon-", ""))}</span><b>${svcDot(s)}${esc(s.state || "?")}</b>`).join("")}</div></div></div>
+    <div class="sbox"><h4>Backups · ${num((P.backup || {}).ok_7d)}/${num((P.backup || {}).runs_7d)} ok in 7 days</h4><pre class="slog" style="max-height:160px">${((P.backup || {}).recent || []).map(r => `<span class="t">${esc(fmtT(r.start))}</span> ${r.ok ? '<span class="ok">ok</span>' : '<span class="f">' + esc(r.error || "incomplete") + "</span>"}\n${r.steps.map(x => "    " + esc(x)).join("\n")}`).join("\n\n") || "—"}</pre></div>
+  </div>`;
+}
 function viewSources(){
   const v = $("#view");
-  const src = Object.entries((D.status && D.status.sources) || {}).sort((a, b) => a[0].localeCompare(b[0]));
-  const progCount = countBy(PROG, r => r.p);
-  if (!src.length) { v.innerHTML = `<div class="toolbar"></div>` + emptyBox("No health data", "status.json could not be loaded."); return; }
-  v.innerHTML = `<div class="toolbar"><div class="row"><span class="count" style="margin-left:0">Each platform is polled on its own thread and cadence; a failing one never delays the others.</span></div></div>
-  <div class="tablewrap"><table><thead><tr><th>Source</th><th>Health</th><th class="num">Programs</th><th>Last good poll</th><th>Note</th></tr></thead><tbody>` +
-    src.map(([k, s]) => {
-      const okAt = s.ok_at || 0, failing = !!s.error;
-      const name = k === "mirror" ? "Mirror cross-check" : label(k);
-      return `<tr><td>${k === "mirror" ? esc(name) : platChip(k)}</td>
-        <td class="nw ${failing ? "bad" : "ok"}">${failing ? `failing · ${s.fails}×` : "healthy"}</td>
-        <td class="num">${k === "mirror" ? "—" : (progCount[k] || s.programs || 0).toLocaleString()}</td>
-        <td class="nw">${okAt ? ago(okAt) : "—"}</td>
-        <td class="sub" style="max-width:420px;overflow-wrap:anywhere">${failing ? esc(s.error) : k === "mirror" ? "independent scrape of H1/Bugcrowd/Intigriti/YWH; forces a refetch when it sees scope we missed" : ""}</td></tr>`;
-    }).join("") + `</tbody></table></div>`;
+  const draw = () => {
+    if (current !== "sources") return;
+    const X = SX.data;
+    v.innerHTML = `<div class="toolbar"><div class="row"><span class="count" style="margin-left:0">Every source, live: the 15 platform watchers on the box${X ? ` · parsed ${ago(X.generated)} from ${num(X.watcher && X.watcher.lines_24h)} log lines (24h)` : ""}${RC.tok ? " · recon pipeline from the laptop" : ""} · refreshes every minute · <a href="#" id="sx-refresh">refresh now</a></span></div></div>
+      ${watcherCard()}
+      <div class="sec">Platform watchers <span class="sub">each polls on its own thread and cadence; a failing one never delays the others</span></div>
+      ${platformsSection()}
+      <div class="sec" style="margin-top:28px">Recon pipeline</div>
+      ${pipelineSection()}`;
+    v.querySelectorAll(".srow").forEach(r => r.onclick = () => { SX.open = SX.open === r.dataset.k ? null : r.dataset.k; draw(); });
+    const rf = $("#sx-refresh"); if (rf) rf.onclick = e => { e.preventDefault(); load(true); };
+  };
+  const load = async force => {
+    await Promise.allSettled([sxLoad(force), RC.base && RC.tok ? reconLoad(force) : null]);
+    now = Date.now() / 1000; draw();
+  };
+  if (!SX.data && !SX.err) v.innerHTML = `<div class="toolbar"></div><div class="grid">${'<div class="skel"></div>'.repeat(3)}</div>`;
+  else draw();
+  load(false);
+  if (!SX.timer) SX.timer = setInterval(() => { if (current === "sources" && !document.hidden) load(true); }, 60000);
 }
 
 /* ---------- program drawer ---------- */

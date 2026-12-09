@@ -3,6 +3,7 @@
 
     /            web/index.html (it reads its data from /data/ when not on GitHub Pages)
     /data/NAME   the state files the dashboard reads: status, changes, catalog, latest, scope-NN
+    /sources.json per-source poll metrics from the watcher's journal (deploy/box/sources.py)
     /healthz     200 while the watcher's state is fresh and pushes are going out, 503 otherwise — what the
                  wake pinger hits, so its failure emails cover a dead watcher and stuck notifications alike
     /api/…       the query engine (query.py) as JSON: programs, programs/<id>, targets, latest-targets,
@@ -25,6 +26,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mcp_server  # noqa: E402
 from query import Data  # noqa: E402
 STATE = os.environ.get("STATE_DIR") or os.path.join(ROOT, ".state")
@@ -133,6 +135,13 @@ class Handler(BaseHTTPRequestHandler):
                     "failing_sources": failing, "stale_sources": sorted(stale_sources), "problems": problems}
             return self.send(200 if not problems else 503, json.dumps(body).encode(), "application/json",
                              {"Cache-Control": "no-store"})
+        if path in ("/sources.json", "/data/sources.json"):
+            import sources  # deploy/box/sources.py: the watcher's journal, per source
+            body = sources.snapshot(os.path.join(STATE, "status.json"))
+            if "gzip" in (self.headers.get("Accept-Encoding") or ""):
+                return self.send(200, gzip.compress(body, 6), "application/json",
+                                 {"Content-Encoding": "gzip", "Vary": "Accept-Encoding", "Cache-Control": "no-store"})
+            return self.send(200, body, "application/json", {"Cache-Control": "no-store"})
         m = DATA.fullmatch(path)
         if m:
             name = m.group(1)
