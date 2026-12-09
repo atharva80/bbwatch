@@ -1279,7 +1279,7 @@ def nice_state(s):
     return STATE_NAMES.get(s, str(s).replace("_", " ").capitalize())
 
 
-def asset_line(mark, k, a, p, note=""):
+def asset_line(mark, k, a, p, note="", extra=""):
     typ, ident = k.split("|", 1)
     ident = " ".join(ident.split())
     if len(ident) > 64:
@@ -1289,6 +1289,8 @@ def asset_line(mark, k, a, p, note=""):
         bits.append("bounty" if paid(a, p) else "no bounty")
     if a[2] and str(a[2]).lower() not in ("none", "null"):
         bits.append(str(a[2]).lower().replace("_", " "))
+    if extra:
+        bits.append(extra)
     return f"{mark} {ident} — {note or ' · '.join(bits)}"
 
 
@@ -1318,6 +1320,32 @@ def plural(n, word):
     return f"{n} {word}{'' if n == 1 else 's'}"
 
 
+LATE_AFTER = 36 * 3600  # a target the platform created longer ago than this is reported as found late
+
+
+def platform_added(p, k):
+    """When the platform says it created asset k (H1/Intigriti publish this), or None."""
+    return to_dt((p.get("added") or {}).get(k))
+
+
+def late_note(p, k, now=None):
+    d = platform_added(p, k)
+    if d and (now or time.time()) - d.timestamp() > LATE_AFTER:
+        return f"on {d:%b} {d.day}"
+    return ""
+
+
+def pay_suffix(p, keys, pa):
+    """' · no bounty (VDP)' / ' · none bounty-eligible' / ' · 2 bounty-eligible' / '' (all paid): the
+    headline must say when new scope pays nothing, which a bare 'N new targets' hides."""
+    if p.get("contest"):
+        return ""
+    if not p["bounty"]:
+        return " · no bounty (VDP)"
+    n = sum(paid(pa[k], p) for k in keys)
+    return "" if n == len(keys) else " · none bounty-eligible" if n == 0 else f" · {n} bounty-eligible"
+
+
 def new_event(src, key, p):
     live = p["state"] in LIVE
     prio = 5 if live and p["bounty"] else 2
@@ -1341,6 +1369,10 @@ def diff_program(src, key, o, p, now_iso=None, adds=None, removed=None):
         if removed is not None:  # back within ASSET_HOLD of being dropped: a flap, not new scope
             fresh = [k for k in fresh if time.time() - removed.get(k, 0) > ASSET_HOLD]
         now_paid = sorted(k for k in pa if k in oa and pa[k][0] and oa[k][0] and paid(pa[k], p) and not paid(oa[k], o))
+        # the reverse: still in scope but no longer bounty-eligible (a whole program dropping bounties is
+        # the BOUNTY change below, so only within a program whose bounty status did not change)
+        now_unpaid = sorted(k for k in pa if k in oa and pa[k][0] and oa[k][0] and o["bounty"] == p["bounty"]
+                            and paid(oa[k], o) and not paid(pa[k], p))
         sev = sorted(k for k in pa if k in oa and pa[k][0] and oa[k][0] and pa[k][2] != oa[k][2])
         gone = sorted(k for k in oa if oa[k][0] and not (k in pa and pa[k][0]))
         if removed is not None:
@@ -1351,12 +1383,23 @@ def diff_program(src, key, o, p, now_iso=None, adds=None, removed=None):
             if adds is not None:
                 adds += [(k, "added") for k in fresh] + [(k, "paid") for k in now_paid]
             hot = any(paid(pa[k], p) for k in fresh + now_paid)
-            what = plural(len(fresh), "new target") if fresh else plural(len(now_paid), "target") + " now paid"
-            kinds.append(((4 if hot else 3) if live and p["bounty"] else 2, "SCOPE", what, "🔭"))
+            if fresh:
+                what = plural(len(fresh), "new target") + pay_suffix(p, fresh, pa)
+                if all(late_note(p, k) for k in fresh):  # all predate this poll by days: not news from today
+                    first = min(platform_added(p, k) for k in fresh)
+                    what += f" (added {first:%b} {first.day})"
+            else:
+                what = plural(len(now_paid), "target") + " now paid"
+            # new scope nobody pays for is worth a quiet note, not a buzz
+            kinds.append(((4 if hot else 2) if live and p["bounty"] else 2, "SCOPE", what, "🔭"))
+        elif now_unpaid:
+            kinds.append((3 if live and p["bounty"] else 2, "SCOPE-",
+                          plural(len(now_unpaid), "target") + " no longer bounty-eligible", "💸"))
         elif gone or sev:
             kinds.append((2, "SCOPE-", "scope changed" if sev else plural(len(gone), "target") + " removed", "✂️"))
-        lines += [asset_line("➕", k, pa[k], p) for k in fresh]
+        lines += [asset_line("➕", k, pa[k], p, extra=late_note(p, k) and f"added {late_note(p, k)}") for k in fresh]
         lines += [asset_line("💵", k, pa[k], p, "now bounty-eligible") for k in now_paid]
+        lines += [asset_line("💸", k, pa[k], p, "no longer bounty-eligible") for k in now_unpaid]
         lines += [asset_line("⚖️", k, pa[k], p, f"severity {oa[k][2] or '?'} → {pa[k][2] or '?'}".lower()) for k in sev]
         lines += [asset_line("➖", k, oa[k], o, "removed from scope") for k in gone]
     if o["state"] != p["state"]:
@@ -1530,6 +1573,7 @@ def process(src, progs, err, dt, state, by_name):
     if book.get("fails", 0) >= FAIL_ALERT:
         events.append(health(f"✅ bbwatch: {src.label} source recovered",
                              f"back after {book['fails']} failed polls", 2, "white_check_mark"))
+    down_since = book.get("ok_at") if book.get("fails", 0) else None
     book["fails"], book["ok_at"] = 0, int(time.time())
     book.pop("err", None)
     if isinstance(src, Mirror):
@@ -1552,8 +1596,27 @@ def process(src, progs, err, dt, state, by_name):
                              f"{rebased} → {len(progs)} programs, and it stayed that way: new baseline.",
                              2, "warning"))
     slot["programs"], evs = diff_source(src, slot["programs"], progs, book)
+    if down_since and time.time() - down_since > CATCHUP_AFTER:
+        catch_up(evs, src, down_since)
     log(f"{src.label}: {len(progs)} programs, {len(evs)} events ({dt:.1f}s)")
     return events + evs
+
+
+CATCHUP_AFTER = 2 * 3600  # a source down longer than this: its first good poll reports a backlog
+
+
+def catch_up(evs, src, since):
+    """Changes found on the first good poll after an outage may be days old: say so on each one,
+    instead of presenting a backlog as news from right now."""
+    d = datetime.fromtimestamp(since, timezone.utc)
+    note = (f"⏪ Found on the first good {src.label} poll after it was unreachable for "
+            f"{fmt_gap(int(time.time() - since))}: this happened some time since {d:%b} {d.day}.")
+    for e in evs:
+        if e and e.get("kind") != "HEALTH":
+            e["body"] = note + "\n" + e["body"]
+            e["what"] = (e.get("what") or "") + " · catch-up"
+            e["title"] = e["title"] + " (catch-up)"
+            e["prio"] = min(e.get("prio", 3), 3)
 
 
 SLOW_AFTER = 60     # consecutive failures: past this the platform is blocking us, not hiccuping

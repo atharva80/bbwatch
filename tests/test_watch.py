@@ -173,6 +173,49 @@ h1.fetch_tiers = lambda *a, **k: None
 out = h1.listing({}, {"total": 1, "big_rot": 0, "tier_rot": 0})
 check(len(out) == 1 and out["bare"]["assets"] is None and out["bare"]["bounty"] is False,
       f"H1 partial team fields degrade to defaults ({len(out)})")
+# 15 scope-added headlines say when new scope pays nothing; losing bounty eligibility is reported
+from datetime import datetime as _dt, timezone as _tz
+def iso_ago(sec): return _dt.fromtimestamp(w.time.time() - sec, _tz.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def A(*specs):  # (ident, in_scope, bounty)
+    a = {}
+    for i, ins, b in specs: w.add_asset(a, i, "wildcard", ins, b, "critical")
+    return a
+fk = Fake()
+vdp_o = w.program("Regions", "https://x/r", "open", False, assets=A(("a.com", True, False)))
+vdp_n = w.program("Regions", "https://x/r", "open", False, assets=A(("a.com", True, False), ("*.b.com", True, False),
+                  ("*.c.com", True, False)), added={"wildcard|*.b.com": iso_ago(7 * 86400), "wildcard|*.c.com": iso_ago(8 * 86400)})
+e = w.diff_program(fk, "r", vdp_o, vdp_n)
+check(e["what"].startswith("2 new targets · no bounty (VDP)") and e["prio"] == 2, f"VDP scope add says no bounty ({e['what']}, {e['prio']})")
+check("(added " in e["what"] and "added " in e["body"], f"targets the platform created days ago are marked as found late ({e['what']})")
+bo = w.program("Pay", "https://x/p", "open", True, "$5,000", assets=A(("a.com", True, True)))
+bn = w.program("Pay", "https://x/p", "open", True, "$5,000", assets=A(("a.com", True, True), ("*.p.com", True, True), ("*.q.com", True, False)))
+e = w.diff_program(fk, "p", bo, bn)
+check(e["what"] == "2 new targets · 1 bounty-eligible" and e["prio"] == 4, f"mixed scope add counts the paid ones ({e['what']}, {e['prio']})")
+bn2 = w.program("Pay", "https://x/p", "open", True, "$5,000", assets=A(("a.com", True, True), ("*.q.com", True, False)))
+e = w.diff_program(fk, "p", bo, bn2)
+check(e["what"] == "1 new target · none bounty-eligible" and e["prio"] == 2, f"unpaid scope in a bounty program is quiet ({e['what']}, {e['prio']})")
+bu = w.program("Pay", "https://x/p", "open", True, "$5,000", assets=A(("a.com", True, False)))
+e = w.diff_program(fk, "p", bo, bu)
+check(e and e["kind"] == "SCOPE-" and e["what"] == "1 target no longer bounty-eligible" and "💸" in e["body"],
+      f"a target losing bounty eligibility is reported ({e and e['what']})")
+check(w.diff_program(fk, "p", bo, dict(bu, bounty=False)) ["kind"] == "BOUNTY", "a whole program dropping bounties stays a BOUNTY change")
+e = w.diff_program(fk, "p", bo, w.program("Pay", "https://x/p", "open", True, "$5,000",
+                   assets=A(("a.com", True, True), ("*.n.com", True, True)), added={"wildcard|*.n.com": iso_ago(3600)}))
+check(e["what"] == "1 new target" and "(added" not in e["what"], f"fresh paid scope reads as before ({e['what']})")
+
+# 16 the first good poll after an outage marks its changes as catch-up
+src, st = fresh(3)
+book = st["sources"]["fake"]["book"]
+book["fails"], book["ok_at"] = 50, int(w.time.time()) - 5 * 86400
+src.data["p1"] = dict(src.data["p1"], assets=dict(src.data["p1"]["assets"]))
+w.add_asset(src.data["p1"]["assets"], "new.p1.com", "url", True, None)
+evs = run(src, st)
+sc = [e for e in evs if e["kind"] == "SCOPE"]
+check(sc and sc[0]["what"].endswith("· catch-up") and sc[0]["body"].startswith("⏪") and sc[0]["prio"] <= 3,
+      f"changes after an outage are marked catch-up ({sc and sc[0]['what']})")
+evs = run(src, st)
+check(all("catch-up" not in (e.get("what") or "") for e in evs), "later polls are normal again")
+
 # 14 backoff: x2 per failure up to x8; a source blocked for good drops to every 30 min
 check([w.next_wait(60, f) for f in (0, 1, 2, 3, 59)] == [60, 120, 240, 480, 480], "backoff doubles to x8")
 check(w.next_wait(60, 60) == w.SLOW_EVERY and w.next_wait(3600, 100) == 3600 * 8,

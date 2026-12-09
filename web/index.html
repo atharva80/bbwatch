@@ -588,13 +588,14 @@ function renderStats(){
   const liveBounty = PROG.filter(r => r.b && LIVE_STATES.has(r.s) && !r.c);
   const fresh = liveBounty.filter(r => now - r.L < 7 * DAY && r.L <= now).length;
   const t24 = LATEST.filter(e => now - e.t < DAY).length, t7 = LATEST.filter(e => now - e.t < 7 * DAY).length;
+  const p24 = LATEST.filter(e => now - e.t < DAY && e.$).length;   // VDP / ineligible scope is not bounty scope
   const c24 = CHANGES.filter(e => now - e.t < DAY && e.kind !== "HEALTH" && e.kind !== "ARMED").length;
   const src = Object.entries((D.status && D.status.sources) || {}).filter(([k]) => k !== "mirror");
   const okN = src.filter(([, s]) => !s.error).length;
   const tiles = [
     ["programs", {status: "live", bounty: true, contests: false, within: 0, sort: "listed"}, liveBounty.length.toLocaleString(), "Live bounty programs", `${PROG.length.toLocaleString()} tracked in total`],
     ["programs", {status: "live", bounty: true, contests: false, within: 7, sort: "listed"}, fresh, "New this week", "listed in the last 7 days"],
-    ["targets", {within: 1}, t24.toLocaleString(), "Targets added · 24h", `${t7.toLocaleString()} this week`],
+    ["targets", {within: 1}, t24.toLocaleString(), "Targets added · 24h", `${p24.toLocaleString()} bounty-eligible · ${t7.toLocaleString()} this week`],
     ["activity", {within: 1}, c24, "Changes · 24h", "scope, status, bounty"],
     ["sources", null, `${okN}/${src.length}`, "Sources healthy", okN === src.length ? "all polling normally" : `${src.length - okN} failing`],
   ];
