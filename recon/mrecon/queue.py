@@ -925,9 +925,8 @@ class FailoverQueue:
         return out
 
     def upload(self, key, data, unit_id=None, worker=None):
-        c = self._origin.get(unit_id) if unit_id else None
-        if c is not None:
-            return c.upload(key, data, unit_id=unit_id, worker=worker)
+        # either queue grants the same signed R2 URL (via the Worker), so the
+        # upload never waits on the queue that leased the unit
         return self._call("upload", key, data, unit_id=unit_id, worker=worker)[1]
 
     # --- coordinator ----------------------------------------------------------
