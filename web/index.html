@@ -988,10 +988,9 @@ function platRow(k, s, st){
   const issue = s.health === "failing" || s.health === "degraded"
     ? `<span class="bad">${esc(Object.keys(s.errors || {})[0] || "failing")}</span> · ${num(s.fails_in_a_row)}× in a row${s.failing_since ? ` · since ${s.failing_before_window ? "before " : ""}${ago(s.failing_since)}` : ""}`
     : Object.entries(s.warnings || {}).map(([w, v]) => `<span class="warnc">${esc(w.replace(/_/g, " "))} ${num(v.count)}</span>`).join(" · ");
-  return `<tr class="sxrow${open ? " open" : ""}" data-k="${esc(k)}"><td class="nw">${name}</td>
+  return `<tr class="sxrow${open ? " open" : ""}" data-k="${esc(k)}"><td class="nw">${name}<div class="sub" style="font-size:11px;margin-top:2px">every ${fmtS(s.every)}</div></td>
     <td class="nw"><span class="hl ${cls}"><i class="dot ${cls === "warnc" ? "warn" : cls}"></i>${txt}</span></td>
     <td class="num">${s.programs != null ? num(s.programs) : "—"}</td>
-    <td class="nw sub">every ${fmtS(s.every)}</td>
     <td class="nw">${s.last_poll ? ago(s.last_poll) : "—"}</td>
     <td class="num ${s.success_24h != null && s.success_24h < 90 ? "bad" : ""}">${s.success_24h != null ? s.success_24h + "%" : "—"}</td>
     <td class="num">${num(s.polls_24h)}${s.fail_24h ? ` <span class="bad">(${num(s.fail_24h)} ✗)</span>` : ""}</td>
@@ -1038,7 +1037,7 @@ function platformsSection(){
   const ord = {failing: 0, degraded: 1, idle: 2, ok: 3};
   const rows = Object.entries(X.sources).sort((a, b) => (ord[a[1].health] - ord[b[1].health]) || (a[0] === "mirror") - (b[0] === "mirror") || a[0].localeCompare(b[0]));
   const op = SX.open && X.sources[SX.open];
-  return `<div class="tablewrap"><table class="sxtbl"><thead><tr><th>Source</th><th>Health</th><th class="num">Programs</th><th>Cadence</th><th>Last poll</th><th class="num">Success 24h</th><th class="num">Polls 24h</th><th class="num">p50 / p95</th><th class="num">Changes 24h</th><th>Last 40 polls</th><th>Issues</th></tr></thead>
+  return `<div class="tablewrap"><table class="sxtbl"><thead><tr><th>Source</th><th>Health</th><th class="num">Programs</th><th>Last poll</th><th class="num">Success 24h</th><th class="num">Polls 24h</th><th class="num">p50 / p95</th><th class="num">Changes 24h</th><th>Last 40 polls</th><th>Issues</th></tr></thead>
     <tbody>${rows.map(([k, s]) => platRow(k, s)).join("")}</tbody></table></div>
     ${op ? `<div class="sxdetail" id="sx-detail"><div class="hd">${SX.open === "mirror" ? "Mirror cross-check" : platChip(SX.open)} details<button class="chip" data-close>close ✕</button></div>${platDetail(SX.open, op)}</div>`
       : `<p class="sub" style="font-size:12px">Click a source for its hourly chart, error classes, warnings and full poll log.</p>`}`;
