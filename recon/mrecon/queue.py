@@ -817,6 +817,7 @@ class FailoverQueue:
         self._reg = None                   # (worker, boot_id, kinds)
         self._registered = set()
         self._lock = threading.Lock()
+        self._deferred = []                # results kratos could not take yet
 
     @property
     def active(self):
@@ -827,12 +828,33 @@ class FailoverQueue:
             c.register(*self._reg)
             self._registered.add(id(c))
 
+    DEFER_MAX = 5000
+
+    def _flush(self):
+        """Re-send results that failed while kratos was down. The queue's
+        result is idempotent (the first one deletes the unit), so a unit that
+        was requeued meanwhile is retired instead of run again."""
+        with self._lock:
+            todo, self._deferred = self._deferred, []
+        for i, (args, kw) in enumerate(todo):
+            try:
+                self.primary.result(*args, **kw)
+            except QueueUnavailable:
+                with self._lock:
+                    self._deferred = todo[i:] + self._deferred
+                return
+            except QueueError as exc:
+                self.log(f"queue: deferred result {args[0]} refused: {exc}")
+
     def _call(self, name, *a, **kw):
         c = self.active
         if c is self.primary:
             try:
                 self._ensure_registered(c)
-                return c, getattr(c, name)(*a, **kw)
+                out = c, getattr(c, name)(*a, **kw)
+                if self._deferred:
+                    self._flush()
+                return out
             except QueueUnavailable as exc:
                 with self._lock:
                     if time.time() >= self._down_until:
@@ -865,8 +887,18 @@ class FailoverQueue:
         return self._origin.get(unit_id) or self.active
 
     def result(self, unit_id, worker, status, counts=None, artifact=None, error=None):
-        out = self._owner(unit_id).result(unit_id, worker, status, counts=counts,
-                                          artifact=artifact, error=error)
+        c = self._owner(unit_id)
+        kw = dict(counts=counts, artifact=artifact, error=error)
+        try:
+            out = c.result(unit_id, worker, status, **kw)
+        except QueueUnavailable:
+            if c is not self.primary:
+                raise
+            with self._lock:               # kratos down: re-sent when it is back
+                if len(self._deferred) < self.DEFER_MAX:
+                    self._deferred.append(((unit_id, worker, status), kw))
+            self._down_until = time.time() + self.RETRY_PRIMARY
+            out = {"ok": True, "deferred": True}
         self._origin.pop(unit_id, None)
         return out
 
