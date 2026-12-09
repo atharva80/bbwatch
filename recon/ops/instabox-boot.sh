@@ -18,7 +18,8 @@ if systemctl --user is-active -q massrecon-worker.service 2>/dev/null \
 fi
 
 QUEUE="${MASRECON_QUEUE:?set MASRECON_QUEUE (e.g. set -a; . ~/.config/massrecon/queue.env; set +a)}"
-TOKEN="${MASRECON_QUEUE_TOKEN:?set MASRECON_QUEUE_TOKEN}"
+: "${MASRECON_QUEUE_TOKEN:?set MASRECON_QUEUE_TOKEN}"   # read from the env by ./massrecon
+export MASRECON_QUEUE_TOKEN
 WORKER="${MASRECON_WORKER_ID:-instabox}"
 # every queue kind except export (laptop) and lead (runs in the coordinator)
 SCOPE="${MASRECON_WORKER_KINDS:-enum,dns,probe,crawl,passive,check,validate}"
@@ -43,9 +44,10 @@ mkdir -p "$ROOT/tmp"
 
 # 3. register the new boot; the server requeues everything leased by this
 #    worker under an older boot_id, so a refresh never waits for the TTL.
-curl -fsS -X POST "$QUEUE/worker/register" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d "{\"worker\":\"$WORKER\",\"boot_id\":\"$BOOT_ID\",\"kinds\":\"$SCOPE\"}" \
+# (worker-ctl: kratos first, else the Worker; the token stays in the env,
+# never on a command line where `ps` shows it)
+./massrecon worker-ctl register --queue "$QUEUE" --worker-id "$WORKER" \
+  --boot-id "$BOOT_ID" --kinds "$SCOPE" \
   >/dev/null || { echo "register failed; is the queue up?" >&2; exit 1; }
 
 # 4. graceful release on any exit (deadline, SIGTERM, crash handling by systemd)
@@ -55,9 +57,8 @@ cleanup() {
   if [ "$(cat "$ROOT/state/instabox-session" 2>/dev/null)" != "$BOOT_ID" ]; then
     return 0
   fi
-  curl -fsS -X POST "$QUEUE/worker/offline" \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d "{\"worker\":\"$WORKER\",\"boot_id\":\"$BOOT_ID\"}" >/dev/null 2>&1 || true
+  ./massrecon worker-ctl offline --queue "$QUEUE" --worker-id "$WORKER" \
+    --boot-id "$BOOT_ID" >/dev/null 2>&1 || true
   rm -rf "$ROOT/tmp"/* 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
@@ -65,7 +66,7 @@ trap cleanup EXIT INT TERM
 # 5. work (no exec: the EXIT trap must release the leases)
 rc=0
 ./massrecon worker \
-  --queue "$QUEUE" --token "$TOKEN" \
+  --queue "$QUEUE" \
   --worker-id "$WORKER" --boot-id "$BOOT_ID" \
   --kinds "$SCOPE" --concurrency "${MASRECON_CONCURRENCY:-3}" --rate "$RATE" \
   --max-units 100000 --deadline "$DEADLINE" || rc=$?

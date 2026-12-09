@@ -11,9 +11,8 @@ pkill -TERM -f 'massrecon worker' 2>/dev/null || true
 sleep 3
 pkill -KILL -f 'massrecon worker' 2>/dev/null || true
 if [ -n "$QUEUE" ] && [ -n "$TOKEN" ]; then
-  curl -fsS -X POST "$QUEUE/worker/offline" \
-    -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-    -d "{\"worker\":\"$WORKER\",\"boot_id\":\"$BOOT_ID\"}" >/dev/null 2>&1 || true
+  "$ROOT/massrecon" worker-ctl offline --queue "$QUEUE" --worker-id "$WORKER" \
+    --boot-id "$BOOT_ID" >/dev/null 2>&1 || true
 fi
 rm -rf "$ROOT/tmp"/* "$ROOT/state/loop.lock" 2>/dev/null || true
 echo "instabox session stopped; leases released"
