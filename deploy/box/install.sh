@@ -55,9 +55,17 @@ sed -e "s|@USER@|$USER|g" -e "s|@DIR@|$dir|g" -e "s|@ENV@|$env|g" "$dir/deploy/b
 # /sources.json reads the watcher's journal
 sudo usermod -aG systemd-journal "$USER"
 sudo systemctl daemon-reload
-sudo systemctl enable -q bbwatch bbwatch-web
+# .state/.watcher-off: the watcher runs on GitHub (repo variable WATCHER unset), so this box only
+# serves the web side; starting a watcher here too would send every alert twice.
+if [ -e "$dir/.state/.watcher-off" ]; then
+  sudo systemctl disable -q --now bbwatch
+  sudo systemctl enable -q bbwatch-web
+  sudo systemctl restart bbwatch-web
+else
+  sudo systemctl enable -q bbwatch bbwatch-web
+  sudo systemctl restart bbwatch bbwatch-web
+fi
 sudo systemctl enable -q --now bbwatch-update.timer
-sudo systemctl restart bbwatch bbwatch-web
 # record what code each service now runs (deploy/box/update.sh restarts on change)
 for u in bbwatch:watch.py "bbwatch-web:deploy/box/serve.py deploy/box/sources.py query.py mcp_server.py dashboard.py"; do
   git -C "$dir" log -1 --format=%H -- ${u#*:} > "$dir/.state/.code-${u%%:*}"

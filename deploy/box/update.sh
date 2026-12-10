@@ -6,7 +6,9 @@
 #    as CI); a failing commit is not deployed and the box stays where it is
 # 3. after the fast-forward, each service is restarted only if the code it
 #    runs changed since it last started (recorded in .state/.code-<unit>),
-#    so a watcher can never again run weeks-old code in memory
+#    so a watcher can never again run weeks-old code in memory. A stopped
+#    service stays stopped (try-restart): with the watcher handed back to
+#    GitHub (.state/.watcher-off) the box must never start a second one.
 #
 # Writes .state/.update.json (a dotfile: never published to the state branch);
 # /sources.json shows it on the dashboard's Sources tab.
@@ -40,7 +42,7 @@ restart_stale() {
     had=$(cat "$state/.code-$unit" 2>/dev/null || true)
     if [ "$code" != "$had" ]; then
       log "restarting $unit: its code is ${code:0:8}, it last started on ${had:0:8}"
-      sudo systemctl restart "$unit" && echo "$code" > "$state/.code-$unit"
+      sudo systemctl try-restart "$unit" && echo "$code" > "$state/.code-$unit"
     fi
   done
 }
