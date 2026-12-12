@@ -1,0 +1,103 @@
+{
+  "updated": "2026-12-12T18:50:55Z",
+  "sources": {
+    "bugbase": {
+      "programs": 26,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101362
+    },
+    "bugcrowd": {
+      "programs": 295,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101424
+    },
+    "bugrap": {
+      "programs": 51,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101361
+    },
+    "cantina": {
+      "programs": 223,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101419
+    },
+    "code4rena": {
+      "programs": 475,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101360
+    },
+    "codehawks": {
+      "programs": 104,
+      "fails": 12523,
+      "error": "HTTPError: HTTP Error 429: Too Many Requests",
+      "ok_at": 1794823297
+    },
+    "h1": {
+      "programs": 757,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101408
+    },
+    "hackenproof": {
+      "programs": 440,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101419
+    },
+    "huntr": {
+      "programs": 5,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101239
+    },
+    "immunefi": {
+      "programs": 237,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101448
+    },
+    "intigriti": {
+      "programs": 197,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101454
+    },
+    "issuehunt": {
+      "programs": 26,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101359
+    },
+    "mirror": {
+      "programs": 0,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101241
+    },
+    "sherlock": {
+      "programs": 342,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101420
+    },
+    "standoff": {
+      "programs": 234,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101302
+    },
+    "ywh": {
+      "programs": 48,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1797101435
+    }
+  },
+  "outbox": 0,
+  "outbox_since": null
+}
