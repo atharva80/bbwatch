@@ -45,6 +45,8 @@ WORKER_KINDS = {
     "instabox": tuple(k for k in KINDS if k != "export"),
     "gha": ("probe", "check", "dns", "passive"),
     "lambda": ("dns", "lead", "validate"),
+    # residential-IP heavy box: enum/crawl are the kinds GHA never runs
+    "nitro": ("enum", "crawl"),
 }
 
 # kinds whose targets are roots (scope check: "*.root" must be in scope)

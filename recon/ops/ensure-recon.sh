@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Ensure a recon.yml run exists besides $1 (default: none excluded).
 # Mirrors bbwatch's ensure-watcher.sh: a run only counts as live if it is
-# in_progress, or queued and recently created. Wedged queued runs are reaped.
+# in_progress, or queued and recently created. Wedged queued runs are reaped,
+# but never the caller's own run: a fresh run is briefly reported as "queued"
+# by `gh run list`, and cancelling it makes each successor cancel itself.
 set -euo pipefail
 exclude="${1:-0}"
 STALE_SECS="${STALE_SECS:-1800}"
@@ -28,8 +30,9 @@ for i in 1 2 3 4 5; do
     exit 0
   fi
 
-  for id in $(jq -r --argjson win "$WINDOW_SECS" '[
-        .[] | select(.status != "completed" and .status != "in_progress")
+  for id in $(jq -r --argjson ex "$exclude" --argjson win "$WINDOW_SECS" '[
+        .[] | select(.databaseId != $ex)
+        | select(.status != "completed" and .status != "in_progress")
         | select(((now - (.createdAt | fromdateiso8601)) | floor) < $win)
       ] | .[].databaseId' <<<"$runs" 2>/dev/null); do
     echo "run $id wedged - cancelling (best effort)" >&2
