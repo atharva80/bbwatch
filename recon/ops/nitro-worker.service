@@ -1,0 +1,36 @@
+# massrecon heavy worker on nitro: enum+crawl, 24/7, residential IP.
+# Install as a user unit:
+#   install -m 644 recon/ops/nitro-worker.service ~/.config/systemd/user/massrecon-worker.service
+#   systemctl --user daemon-reload && systemctl --user enable --now massrecon-worker
+# Token lives in recon/.env (chmod 600), never in this unit or on a command line.
+[Unit]
+Description=massrecon nitro heavy worker (enum+crawl, 24/7)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=/home/atharva/massrecon/recon
+Environment=PATH=/home/atharva/go/bin:/home/atharva/.local/bin:/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin
+Environment=TMPDIR=/home/atharva/massrecon/recon/tmp
+ExecStartPre=/usr/bin/mkdir -p /home/atharva/massrecon/recon/tmp
+ExecStart=/home/atharva/massrecon/recon/ops/nitro-boot.sh
+Restart=always
+RestartSec=30
+RestartPreventExitStatus=78
+TimeoutStopSec=90
+KillMode=mixed
+Nice=10
+IOSchedulingClass=idle
+# 12 GB and 70% of 16 CPUs; the massxss service keeps the rest.
+MemoryHigh=10G
+MemoryMax=12G
+CPUQuota=1120%
+TasksMax=512
+StandardOutput=append:/home/atharva/massrecon/recon/tmp/nitro.log
+StandardError=append:/home/atharva/massrecon/recon/tmp/nitro.log
+
+[Install]
+WantedBy=default.target
