@@ -38,7 +38,8 @@ def parser(t):
             opt["type"] = lambda v: [x for x in v.split(",") if x]
             opt["action"] = "extend"
         elif kind == "boolean" or isinstance(kind, list):
-            opt["action"] = argparse.BooleanOptionalAction
+            # "--no-x" flags have no "--no-no-x" twin (Python 3.14 rejects the name)
+            opt["action"] = "store_true" if k.startswith("no_") else argparse.BooleanOptionalAction
         else:
             opt["type"] = {"integer": int, "number": float}.get(kind, str)
             if s.get("enum"):

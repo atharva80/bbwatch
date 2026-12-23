@@ -16,7 +16,9 @@ import time
 from . import parsers
 from .db import Store, iso_ago, now_iso
 
-HOME = os.path.expanduser("~")
+# where the hunting folders live; a machine without them (the Nitro) points
+# this at an empty folder, so its own unrelated ones are never read
+HOME = os.environ.get("MASRECON_SRC_HOME") or os.path.expanduser("~")
 BBPIPE_DB = os.environ.get("MASRECON_BBPIPE_DB", os.path.join(HOME, "massxss/bbpipe.db"))
 MASSXSS = os.path.join(HOME, "massxss")
 BTD = os.path.join(HOME, "bounty-targets-data", "data")

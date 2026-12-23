@@ -3,5 +3,6 @@
 *.db-*
 state/
 tmp/
-.env
+recon/
 programs/
+.env

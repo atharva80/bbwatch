@@ -443,6 +443,10 @@ def cmd_workspaces(args):
     (recon facts per program; publish merges them into the dashboard)."""
     from . import workspaces as ws
     store = _store(args)
+    if args.import_hosts:
+        print(json.dumps(ws.import_hosts(store, args.import_hosts)))
+        store.close()
+        return 0
     root = os.path.dirname(os.path.abspath(store.path))
     data = ws.build(store, progress=(lambda d, p, h: print(f"  {d} -> {p or '-'} ({h})",
                                                          flush=True)) if args.verbose else None)
@@ -777,6 +781,8 @@ def build_parser():
     s = sub.add_parser("workspaces", help="attribute ~/BB workspace recon to programs "
                        "(state/workspaces.json, merged into the dashboard)")
     s.add_argument("-v", "--verbose", action="store_true")
+    s.add_argument("--import-hosts", metavar="FILE", default=None,
+                   help="add the in-scope hosts of another machine's workspaces.json")
     s.set_defaults(func=cmd_workspaces)
 
     s = sub.add_parser("pipeline", help="program-scoped recon -> surface -> leads -> POCs")

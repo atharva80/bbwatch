@@ -1169,7 +1169,7 @@ function stepDetail(name, v){
 function pipelineSection(){
   if (!RC.base || !RC.tok) return `<div class="rcard"><p class="sub" style="margin:0">The recon pipeline is private: <a href="#recon">connect with the view token in the Recon tab</a>, then it shows here.</p></div>`;
   const inf = RC.infra || {}, P = inf.pipeline;
-  if (!P) return `<div class="rcard"><p class="sub" style="margin:0">${RC.err ? `<span class="bad">${esc(RC.err)}</span>` : "Waiting for the laptop's next report (every 15 min)."}</p></div>`;
+  if (!P) return `<div class="rcard"><p class="sub" style="margin:0">${RC.err ? `<span class="bad">${esc(RC.err)}</span>` : "Waiting for the main machine's next report (every 15 min)."}</p></div>`;
   if (P.error) return `<div class="rcard bad">${esc(P.error)}</div>`;
   const I = P.ingest || {}, C = P.coordinator || {}, W = P.worker || {}, st = RC.stats || {};
   const sync = (I["scope-sync"] || {}).result || {};
@@ -1184,7 +1184,7 @@ function pipelineSection(){
   const fleet = (st.workers || []).slice().sort((a, b) => (b.last_seen || 0) - (a.last_seen || 0));
   const fo = P.failovers || {};
   return `
-  <div class="sec">Ingest <span class="sub">laptop · ops/ingest-loop.sh every 30 min</span></div>
+  <div class="sec">Ingest <span class="sub">ops/ingest-loop.sh every 30 min</span></div>
   <div class="tablewrap"><table class="sxtbl"><thead><tr><th>Step</th><th>Status</th><th class="num">Runs 24h</th><th class="num">Failed</th><th>Last run</th><th class="num">Took</th><th class="num">p50</th><th>Runs/h</th><th>What</th></tr></thead><tbody>
     ${["scope-pull", "scope-sync", "ingest", "workspaces"].map(k => I[k] ? stepRow("i:" + k, k, I[k], stepNote[k]) : "").join("")}</tbody></table></div>
   ${SX.open && SX.open.startsWith("i:") && I[SX.open.slice(2)] ? stepDetail(SX.open.slice(2), I[SX.open.slice(2)]) : ""}
@@ -1201,7 +1201,7 @@ function pipelineSection(){
       <h4 style="margin-top:10px">Publish · ${num(pub.runs_24h)} runs · last ${pub.last ? ago(pub.last) : "—"}</h4></div>
   </div>
 
-  <div class="sec">Laptop worker <span class="sub">per job type, last 24 h</span></div>
+  <div class="sec">Main machine's worker <span class="sub">per job type, last 24 h</span></div>
   <div class="tablewrap"><table><thead><tr><th>Kind</th><th class="num">Done 1h</th><th class="num">Done 24h</th><th class="num">Failed</th><th class="num">Cancelled</th><th class="num">p50 / p95</th><th class="num">Tool timeouts</th><th class="num">Dropped targets</th><th>Done/h</th></tr></thead><tbody>
     ${kinds.map(([k, v]) => `<tr><td><b>${esc(k)}</b></td><td class="num">${num(v.done_1h)}</td><td class="num">${num(v.done_24h)}</td><td class="num ${v.failed_24h ? "bad" : ""}">${num(v.failed_24h)}</td><td class="num">${num(v.cancelled_24h)}</td><td class="num nw">${fmtS(v.elapsed_p50)} / ${fmtS(v.elapsed_p95)}</td><td class="num ${v.timed_out_24h ? "warnc" : ""}">${num(v.timed_out_24h)}</td><td class="num">${num(v.dropped_24h)}</td><td>${spark(v.hourly)}</td></tr>`).join("") || `<tr><td colspan="9" class="sub">no jobs in 24h</td></tr>`}</tbody></table></div>
   <div class="sgrid" style="margin-top:10px">
@@ -1210,7 +1210,7 @@ function pipelineSection(){
     <div class="sbox"><h4>Recent worker errors</h4>${(W.recent_errors || []).length ? `<pre class="slog" style="max-height:200px">${W.recent_errors.map(e => `<span class="t">${esc(fmtT(e.t))}</span> <span class="f">${esc(e.unit ? e.unit + ": " : "")}${esc(e.err)}</span>`).join("\n")}</pre>` : '<p class="sub ok" style="margin:0">none</p>'}</div>
   </div>
 
-  <div class="sec">Queue <span class="sub">kratos primary · D1 standby · atom copy</span></div>
+  <div class="sec">Queue <span class="sub">kratos primary · D1 standby · local copy</span></div>
   <div class="sgrid">
     <div class="sbox"><div class="rcard" style="border:0;box-shadow:none;padding:0"><div class="kv">${queueBackends(st, inf)}
       <span>Pending / running</span><b>${num((st.active || {}).pending)} / ${num((st.active || {}).leased)}</b>
@@ -1224,7 +1224,7 @@ function pipelineSection(){
   <div class="tablewrap"><table><thead><tr><th>Worker</th><th>Type</th><th>Status</th><th>Seen</th><th class="num">Claimed</th><th class="num">Done</th><th class="num">Failed</th><th>Kinds</th></tr></thead><tbody>
     ${fleet.slice(0, 40).map(w => { const act = now - (w.last_seen || 0) < 2100; return `<tr><td class="mono">${esc(w.worker)}</td><td>${workerGroup(w.worker)}</td><td class="nw"><i class="dot ${act ? (w.status === "online" ? "ok" : "warn") : ""}"></i>${esc(w.status)}${!act ? " · idle" : ""}</td><td class="nw">${ago(w.last_seen)}</td><td class="num">${num(w.claimed)}</td><td class="num">${num(w.completed)}</td><td class="num ${w.failed ? "bad" : ""}">${num(w.failed)}</td><td class="sub">${esc(w.kinds || "")}</td></tr>`; }).join("")}</tbody></table></div>
 
-  <div class="sec">Laptop services & backups</div>
+  <div class="sec">Services & backups</div>
   <div class="sgrid">
     <div class="sbox"><div class="rcard" style="border:0;box-shadow:none;padding:0"><div class="kv">${Object.entries(inf.services || {}).map(([k, s]) => `<span>${esc(k.replace("massrecon-", ""))}</span><b>${svcDot(s)}${esc(s.state || "?")}</b>`).join("")}</div></div></div>
     <div class="sbox"><h4>Backups · ${num((P.backup || {}).ok_7d)}/${num((P.backup || {}).runs_7d)} ok in 7 days</h4><pre class="slog" style="max-height:160px">${((P.backup || {}).recent || []).map(r => `<span class="t">${esc(fmtT(r.start))}</span> ${r.ok ? '<span class="ok">ok</span>' : '<span class="f">' + esc(r.error || "incomplete") + "</span>"}\n${r.steps.map(x => "    " + esc(x)).join("\n")}`).join("\n\n") || "—"}</pre></div>
@@ -1631,7 +1631,7 @@ function queueBackends(st, inf){
   const rpOk = rp && rp.ok && now - (rp.at || 0) < 600;
   return `<span>kratos</span><b><i class="dot ${kUp ? "ok" : "bad"}"></i>${kUp ? "primary · serving" : `unreachable · last seen ${st.primary_at ? ago(st.primary_at) : "never"}`}</b>
     <span>D1</span><b><i class="dot ${kUp ? "ok" : "warn"}"></i>${kUp ? `standby · ${num(sb.pending || 0)} pending, ${num(sb.leased || 0)} running` : "serving (failover)"}</b>
-    <span>atom copy</span><b><i class="dot ${rpOk ? "ok" : "bad"}"></i>${rp ? (rpOk ? `in sync · lag ${num(rp.lag || 0)} · ${ago(rp.synced_at || rp.at)}` : `behind · ${esc(rp.error || "laptop offline")}`) : "—"}</b>`;
+    <span>queue copy</span><b><i class="dot ${rpOk ? "ok" : "bad"}"></i>${rp ? (rpOk ? `in sync · lag ${num(rp.lag || 0)} · ${ago(rp.synced_at || rp.at)}` : `behind · ${esc(rp.error || "offline")}`) : "—"}</b>`;
 }
 function infraCards(){
   const inf = RC.infra || {}, st = RC.stats || {}, gen = isoT(inf.generated);
@@ -1644,7 +1644,7 @@ function infraCards(){
   const online = ws.filter(w => now - (w.last_seen || 0) < 2100);
   const groups = countBy(online, w => workerGroup(w.worker));
   return `<div class="rgrid">
-  <div class="rcard"><h3>Laptop (coordinator + DB)</h3><div class="kv">
+  <div class="rcard"><h3>Main machine${inf.host ? " · " + esc(inf.host) : ""}</h3><div class="kv">
     <span>Status</span><b><i class="dot ${laptopUp ? "ok" : "bad"}"></i>${laptopUp ? "online" : "offline"} · ${gen ? ago(gen) : "never"}</b>
     ${Object.entries(svc).map(([k, s]) => `<span>${esc(k.replace("massrecon-", ""))}</span><b>${svcDot(s)}${esc(s.state || "?")}</b>`).join("")}
     <span>DB</span><b>${inf.db ? (inf.db.bytes / 1048576).toFixed(0) + " MB" : "—"}</b>
