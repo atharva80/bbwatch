@@ -1,3 +1,4 @@
 .state/
+.scratch/
 __pycache__/
 dist/
