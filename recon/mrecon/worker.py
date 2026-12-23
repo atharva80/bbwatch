@@ -5,7 +5,7 @@
         --worker-id gha-123 --boot-id <uuid>
 
 * register(worker, boot) first: leases left by an earlier boot of the same
-  worker (Instabox refresh, killed CI job) go back to pending at once.
+  worker (restart, killed CI job) go back to pending at once.
 * every unit's targets are checked against the unit's program scope from
   the queue (and the local scope, if given); out-of-scope targets are
   dropped, a unit with none left is cancelled, never retried.
@@ -258,7 +258,7 @@ class Worker:
             self.q.result(unit.id, self.worker, "done", counts=counts)
             return "done"
         key = artifact_key(unit, self.worker)
-        # recreated per unit: a session cleanup (e.g. an old Instabox boot's
+        # recreated per unit: a session cleanup (e.g. an old boot's
         # exit trap) may delete tmp/ under a running worker, and failing
         # units for that would burn their attempts
         os.makedirs(self.artifact_dir, exist_ok=True)
@@ -369,7 +369,7 @@ class Worker:
 
 
 STOP_GRACE = 45   # s after SIGTERM: in-flight units may finish, then their
-                  # leases are released (systemd/GHA/Instabox kill at 60 s)
+                  # leases are released (systemd/GHA kill at 60 s)
 
 
 def install_signals(worker, grace=STOP_GRACE):

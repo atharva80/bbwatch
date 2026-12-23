@@ -315,6 +315,18 @@ class Store:
 
     def commit(self):
         self.db.commit()
+        self._last_commit = time.monotonic()
+
+    def tick(self, every=1.0):
+        """Commit if the open write transaction is older than `every` s. Long
+        imports call this per row, so they never hold the DB's single write
+        lock for minutes and block the feed/merge processes."""
+        last = getattr(self, "_last_commit", None)
+        now = time.monotonic()
+        if last is None:
+            self._last_commit = now
+        elif now - last >= every and self.db.in_transaction:
+            self.commit()
 
     def get_meta(self, key, default=None):
         row = self.q("SELECT value FROM meta WHERE key=?", (key,)).fetchone()

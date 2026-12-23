@@ -96,6 +96,32 @@ an always-on polling job is a grey area. The same script runs unchanged
 anywhere with Python 3.9+, e.g. an always-free VM with a systemd unit running
 `python3 watch.py --loop` (`NTFY_TOPIC` in an `EnvironmentFile`).
 
+## For agents: MCP and command line
+
+`bbwatch` answers from the watcher's data and fetches a program's own rules on demand, so an agent never has to open a
+program page. Python 3 standard library only, no account or key.
+
+```sh
+git clone https://github.com/atharva80/bbwatch && cd bbwatch
+./bbwatch setup claude      # or codex, gemini, all; without a name it prints the JSON for any other MCP client
+```
+
+| Command | MCP tool | What it answers |
+|---|---|---|
+| `bbwatch search` | `search_programs` | which programs match: platform, scope type, reward, dates |
+| `bbwatch show ID` | `get_program` | rewards per tier, scope (long ones summarised), exclusions, changes |
+| `bbwatch rules ID` | `get_program_rules` | the policy: required headers, rate limits, AI use, exclusions, response times, payouts |
+| `bbwatch check HOST…` | `check_scope` | is this host, URL, IP, app, contract or repo in scope, for whom, does it pay |
+| `bbwatch scope ID` | `get_scope` | the target list, one per line |
+| `bbwatch new` / `changes` | `latest_targets` / `recent_changes` | fresh scope and what changed |
+| `bbwatch reports ID` | `disclosed_reports` | disclosed HackerOne reports with severity and bounty |
+| `bbwatch targets WORDS` | `search_targets` | every program's targets |
+| `bbwatch recon ID` | `my_recon` | your own massrecon results; only appears where its view token is configured |
+
+`--json` prints full data and `--help` lists a command's filters. State files are cached in `~/.cache/bbwatch` and revalidated
+every 5 minutes; rules are kept 12 hours. huntr publishes rules only on its pages. `check` compares against listed targets:
+written rules can still exclude something, so it prints those next to the verdict.
+
 ## Dashboard
 
 **https://atharva80.github.io/bbwatch/** — a bug-bounty radar over everything the

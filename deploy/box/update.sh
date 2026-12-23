@@ -32,7 +32,7 @@ PY
 # which files each service runs
 declare -A FILES=(
   [bbwatch]="watch.py"
-  [bbwatch-web]="deploy/box/serve.py deploy/box/sources.py query.py mcp_server.py dashboard.py"
+  [bbwatch-web]="deploy/box/serve.py deploy/box/sources.py query.py mcp_server.py agent.py brief.py scopecheck.py dashboard.py"
 )
 code_of() { git log -1 --format=%H -- ${FILES[$1]} 2>/dev/null; }
 restart_stale() {
@@ -66,8 +66,8 @@ fi
 wt="$work/wt"
 git worktree remove --force "$wt" 2>/dev/null; rm -rf "$wt"; git worktree prune
 git worktree add -q --detach "$wt" "$new" || { status "worktree failed" ""; exit 1; }
-if ! ( cd "$wt" && python3 tests/test_watch.py && python3 tests/test_query.py && python3 tests/test_sources.py \
-       && python3 -m py_compile watch.py dashboard.py query.py mcp_server.py deploy/box/serve.py deploy/box/sources.py ) \
+if ! ( cd "$wt" && python3 tests/test_watch.py && python3 tests/test_query.py && python3 tests/test_sources.py && python3 tests/test_agent.py \
+       && python3 -m py_compile watch.py dashboard.py query.py mcp_server.py agent.py brief.py scopecheck.py deploy/box/serve.py deploy/box/sources.py ) \
        >"$work/test.log" 2>&1; then
   log "tests failed on ${new:0:8}; staying on ${old:0:8}"; tail -5 "$work/test.log"
   status "tests failed on ${new:0:8}" "$(tail -20 "$work/test.log")"

@@ -202,6 +202,7 @@ def import_targets(store):
         n = 0
         with open(path, errors="replace") as fh:
             for line in fh:
+                store.tick()
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
@@ -273,6 +274,7 @@ def import_btd(store):
         n = 0
         with open(path, errors="replace") as fh:
             for line in fh:
+                store.tick()
                 line = line.strip()
                 if not line or line.startswith("#"):
                     continue
@@ -303,6 +305,7 @@ def import_btd(store):
             data = [data]
         np = 0
         for p in data:
+            store.tick()
             if not isinstance(p, dict):
                 continue
             pid, name, url, bounty, max_reward = _btd_program(platform, p)
@@ -356,6 +359,7 @@ def derive_roots(store):
         "SELECT asset, kind, host, url, in_scope, source FROM assets"
     ).fetchall()
     for row in rows:
+        store.tick()
         kind, h, u, pattern = classify_asset(row["asset"], row["kind"])
         if not kind:
             continue

@@ -42,9 +42,10 @@ PRIORITY = {
 # which kinds each worker class may run (ARCHITECTURE.md §3.2)
 WORKER_KINDS = {
     "laptop": KINDS,
-    "instabox": tuple(k for k in KINDS if k != "export"),
     "gha": ("probe", "check", "dns", "passive"),
     "lambda": ("dns", "lead", "validate"),
+    # the user's always-more-on box: residential IP, every networked kind
+    "nitro": ("enum", "crawl", "probe", "dns", "passive", "check", "validate"),
 }
 
 # kinds whose targets are roots (scope check: "*.root" must be in scope)

@@ -78,8 +78,10 @@ def _candidates(store, kind, n, redispatch):
 
 
 def build_units(store, kind, max_units=10, size=None, idx=None,
-                redispatch_hours=24):
-    """-> (units, dispatched_targets, stats)"""
+                redispatch_hours=24, skipped=None):
+    """-> (units, dispatched_targets, stats)
+    skipped: optional list; targets no queue program allows are appended so
+    the caller can park them (see PARK_HOURS)."""
     size = size or SIZES[kind]
     idx = idx or ScopeIndex.from_store(store)
     # wide window: most rows belong to programs the queue has no scope for
@@ -93,6 +95,8 @@ def build_units(store, kind, max_units=10, size=None, idx=None,
         pids = sorted(_programs(idx, kind, target))
         if not pids:
             stats["no_program"] += 1
+            if skipped is not None:
+                skipped.append(target)
             continue
         prio = (PRIORITY["new_url"] if kind == "lead"
                 else PRIORITY["validate_url"] if kind == "validate"
@@ -121,6 +125,12 @@ def build_units(store, kind, max_units=10, size=None, idx=None,
 
 
 WINDOW_MAX = 400000
+# Targets no queue program allows (VDP / non-bounty) are the *oldest* rows
+# forever, since nothing ever scans them; left alone they fill the whole
+# candidate window and starve eligible targets behind them. Park them in
+# `dispatch` with a future ts so the window moves past them; they are
+# re-checked after PARK_HOURS (+ redispatch_hours) in case scope changed.
+PARK_HOURS = 48
 
 
 def _active_at(store):
@@ -162,8 +172,16 @@ def feed(store, queue, kinds, max_units=10, size=None, dry_run=False,
         n = max_units.get(kind, 0) if isinstance(max_units, dict) else max_units
         if n <= 0:
             continue
+        skipped = []
         units, taken, stats = build_units(store, kind, n, size, idx,
-                                          redispatch_hours)
+                                          redispatch_hours, skipped=skipped)
+        if skipped and not dry_run:
+            park = iso_ago(hours=-PARK_HOURS)
+            store.x("INSERT INTO dispatch(kind,target,ts) VALUES(?,?,?) "
+                    "ON CONFLICT(kind,target) DO UPDATE SET ts=excluded.ts",
+                    [(kind, t, park) for t in skipped])
+            store.commit()
+            stats["parked"] = len(skipped)
         if units and not dry_run:
             if kind in local_kinds:
                 from . import active
@@ -193,7 +211,7 @@ def export_unit():
 
 # -- demand-driven top-up -----------------------------------------------------
 # Workers come and go: Lambda X1/X2 tick every 5/30 min (always on, small),
-# GHA runs 5 h bursts, Instabox lives 8 h windows and can die any time, the
+# GHA runs 5 h bursts, a worker can die any time, the
 # laptop is on whenever it is on. Instead of a fixed N units per cycle the
 # coordinator keeps each kind's *pending* pile sized to how fast it is being
 # drained right now, so bursts get fed and idle periods do not pile up rows
@@ -223,8 +241,13 @@ def _finished(by_status):
     return sum(int(by_status.get(s, 0)) for s in ("done", "failed", "cancelled"))
 
 
+def lookahead_for(interval):
+    """Cycles of observed drain to keep pending: ~12 h whatever the interval."""
+    return max(4, int(43200 // max(60, int(interval or 900))))
+
+
 def plan_topup(units_stats, kinds, prev, enqueued_today=0, local_kinds=(),
-               daily=DAILY_UNITS):
+               daily=DAILY_UNITS, lookahead=LOOKAHEAD):
     """units_stats: queue /stats 'units' ({kind: {status: n}}); prev: the
     previous cycle's {kind: finished}. -> ({kind: n_to_add}, {kind: finished})
 
@@ -243,7 +266,7 @@ def plan_topup(units_stats, kinds, prev, enqueued_today=0, local_kinds=(),
         drained = max(0, fin - prev.get(kind, fin))
         pending = int(st.get("pending", 0))
         target = min(TOPUP_MAX.get(kind, 50),
-                     max(TOPUP_MIN.get(kind, 5), drained * LOOKAHEAD))
+                     max(TOPUP_MIN.get(kind, 5), drained * lookahead))
         n = target - pending if pending < target / 2 else 0
         n = max(0, min(n, budget))
         budget -= n

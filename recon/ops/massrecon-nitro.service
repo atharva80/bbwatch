@@ -1,0 +1,36 @@
+[Unit]
+Description=massrecon queue worker (nitro: the heavy one)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/massrecon-node
+Environment=PATH=%h/go/bin:/usr/local/bin:/usr/bin:/bin
+Environment=TMPDIR=%h/massrecon-node/tmp
+EnvironmentFile=%h/.config/massrecon/queue.env
+ExecStart=%h/massrecon-node/ops/nitro-run.sh
+Restart=always
+RestartSec=20
+# 78: a tool is missing; retrying will not install it
+RestartPreventExitStatus=78
+# SIGTERM: stop claiming, hand unfinished units back, exit
+KillMode=mixed
+TimeoutStopSec=60
+# half the CPU and under half the RAM: the desktop and massxss come first
+Nice=10
+IOSchedulingClass=idle
+CPUQuota=800%
+CPUWeight=50
+MemoryHigh=6G
+MemoryMax=7G
+MemorySwapMax=0
+TasksMax=2048
+LimitNOFILE=65536
+OOMScoreAdjust=500
+StandardOutput=append:%h/massrecon-node/state/worker.log
+StandardError=append:%h/massrecon-node/state/worker.log
+
+[Install]
+WantedBy=default.target

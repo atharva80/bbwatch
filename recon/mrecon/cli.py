@@ -369,6 +369,8 @@ def cmd_coordinate(args):
         # D1 daily quota) must not stop the dashboard from showing it, and
         # merge must not wait on the feed
         try:
+            if args.no_feed:
+                raise _Skip()
             if args.max_units:            # fixed size per kind (old behaviour)
                 plan = args.max_units
             else:                          # sized to observed drain
@@ -387,7 +389,8 @@ def cmd_coordinate(args):
                 else:
                     plan, prev = feed.plan_topup(st.get("units") or {}, kinds,
                                                  prev, today, local,
-                                                 daily=feed.daily_cap(st))
+                                                 daily=feed.daily_cap(st),
+                                                 lookahead=feed.lookahead_for(args.interval))
                     store.set_meta("topup_prev", json.dumps(prev))
                     store.commit()
                     last_snap = snap
@@ -399,14 +402,22 @@ def cmd_coordinate(args):
                 store.set_meta("enqueued:" + day, today + sent)
                 store.commit()
             print(f"{now_iso()} feed {json.dumps(fed, sort_keys=True)}", flush=True)
+        except _Skip:
+            pass
         except Exception as exc:
             print(f"{now_iso()} coordinate error: feed: {exc}", flush=True)
+            _release(store)
         try:
+            if args.no_merge:
+                raise _Skip()
             src = q if args.queue else q.artifact_dir
             merged = mmod.merge(store, src)
             print(f"{now_iso()} merge {json.dumps(merged, sort_keys=True)}", flush=True)
+        except _Skip:
+            pass
         except Exception as exc:
             print(f"{now_iso()} coordinate error: merge: {exc}", flush=True)
+            _release(store)
         if args.queue and not args.no_publish:
             # dashboard data: infra every cycle (it carries the errors above),
             # full summary hourly. R2 via the Worker: works while D1 is down.
@@ -444,6 +455,28 @@ def cmd_workspaces(args):
                       "live": sum(p["live"] for p in data["programs"].values())}, indent=1))
     store.close()
     return 0
+
+
+class _Skip(Exception):
+    """A coordinator step turned off by --no-feed / --no-merge."""
+
+
+def _release(store):
+    """After a failed step: end any transaction it left open. A dangling one pins
+    an old WAL snapshot, and every later write of this long-lived process then
+    fails with 'database is locked' (2026-12-17: 2.5 h of failed cycles)."""
+    try:
+        store.db.rollback()
+    except Exception:
+        pass
+
+
+def cmd_flows(args):
+    """Scan a JS corpus into a standalone flows.db (see flows.py)."""
+    from . import flows
+    st = flows.build(args.corpus, args.out, index=args.index,
+                     progress=lambda i, n: print(f"flows: {i}/{n} files", flush=True))
+    print(json.dumps(st))
 
 
 def cmd_replica(args):
@@ -706,6 +739,11 @@ def build_parser():
                    help="fixed units per kind per cycle (0 = size to demand)")
     s.add_argument("--bounty-only", action="store_true",
                    help="feed only bounty programs (match scope-push --bounty-only)")
+    s.add_argument("--no-feed", action="store_true",
+                   help="merge/publish only (the feed runs in its own process)")
+    s.add_argument("--no-merge", action="store_true",
+                   help="feed only: top the queue up every --interval, never "
+                        "blocked behind a long merge")
     s.add_argument("--no-publish", action="store_true",
                    help="do not publish dashboard data (recon/ in the queue)")
     s.add_argument("--publish-every", type=int, default=3600,
@@ -727,6 +765,14 @@ def build_parser():
     s.add_argument("--interval", type=int, default=30)
     s.add_argument("--once", action="store_true")
     s.set_defaults(func=cmd_replica)
+
+    s = sub.add_parser("flows", help="JS call-site flows from a saved JS corpus into "
+                       "its own SQLite (read-only pass, no network)")
+    s.add_argument("--corpus", default="jscorpus")
+    s.add_argument("--index", default=None,
+                   help="TSV name<TAB>url[<TAB>host] mapping corpus files to hosts")
+    s.add_argument("--out", default="recon/flows.db")
+    s.set_defaults(func=cmd_flows)
 
     s = sub.add_parser("workspaces", help="attribute ~/BB workspace recon to programs "
                        "(state/workspaces.json, merged into the dashboard)")

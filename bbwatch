@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""bbwatch on the command line: bug-bounty programs, rules, scope and changes, for people and for agents.
+
+    bbwatch search stripe                     find programs (filters: --platform --category --min-reward-usd …)
+    bbwatch show h1:stripe                    rewards, scope, out of scope, recent changes
+    bbwatch rules stripe                      the program's own policy, key rules first (--section NAME|all)
+    bbwatch check api.stripe.com 1.2.3.4      is it in scope, for whom, does it pay  (- reads stdin)
+    bbwatch scope stripe --category wildcard  the target list, one per line, ready to pipe
+    bbwatch new --within-days 2               freshly added targets
+    bbwatch changes --within-hours 12         what changed
+    bbwatch reports shopify --q ssrf          disclosed HackerOne reports
+    bbwatch targets graphql --bounty-only     search every program's targets
+    bbwatch recon stripe --view hosts         your own massrecon results, when configured
+    bbwatch stats                             coverage and data age
+    bbwatch setup [claude|codex|gemini|all]   connect agents over MCP and install the skill
+
+Every command takes --json, and --help lists its filters. A program can be an id, a handle, a name or its page URL.
+Exit code: 0 ok, 1 nothing found or not available, 2 wrong usage; check: 0 only if every target is in scope.
+"""
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import agent  # noqa: E402
+
+
+def parser(t):
+    p = argparse.ArgumentParser(prog=f"bbwatch {t['cli']}", description=t["description"])
+    for k, s in t["inputSchema"]["properties"].items():
+        kind = s.get("type")
+        opt = {"help": s.get("description"), "default": argparse.SUPPRESS}
+        if kind == "array":
+            opt["type"] = lambda v: [x for x in v.split(",") if x]
+            opt["action"] = "extend"
+        elif kind == "boolean" or isinstance(kind, list):
+            opt["action"] = argparse.BooleanOptionalAction
+        else:
+            opt["type"] = {"integer": int, "number": float}.get(kind, str)
+            if s.get("enum"):
+                opt["choices"] = s["enum"]
+        if k == t["main"]:
+            p.add_argument(k, nargs="+" if kind == "array" else "*", help=s.get("description"))
+            if kind != "array" and k not in t["inputSchema"].get("required", ()):
+                p.add_argument(f"--{k}", dest=f"{k}_opt", **opt)
+        else:
+            p.add_argument("--" + k.replace("_", "-"), dest=k, **opt)
+    p.add_argument("--json", action="store_true", help="the full data as JSON")
+    return p
+
+
+def setup(which):
+    server = ["python3", os.path.join(HERE, "mcp_server.py")]
+    known = {"claude": (["claude", "mcp", "remove", "-s", "user", "bbwatch"], ["claude", "mcp", "add", "-s", "user", "bbwatch", "--", *server]),
+             "codex": (["codex", "mcp", "remove", "bbwatch"], ["codex", "mcp", "add", "bbwatch", "--", *server]),
+             "gemini": (["gemini", "mcp", "remove", "-s", "user", "bbwatch"], ["gemini", "mcp", "add", "-s", "user", "bbwatch", *server])}
+    if not which:
+        print("Run one of these, or `bbwatch setup all`:\n")
+        for k, (_, add) in known.items():
+            print(f"  bbwatch setup {k:7} {'' if shutil.which(k) else '(not installed here)'}")
+        print("\nAny other MCP client (Cursor, OpenCode, Windsurf, …), as JSON:\n")
+        print(json.dumps({"mcpServers": {"bbwatch": {"command": server[0], "args": server[1:]}}}, indent=2))
+        return 0
+    bad = [w for w in which if w not in known and w != "all"]
+    if bad:
+        print(f"unknown agent: {', '.join(bad)} (known: {', '.join(known)}, all)", file=sys.stderr)
+        return 2
+    rc = 0
+    for k in (known if "all" in which else which):
+        if not shutil.which(k):
+            print(f"{k}: not installed, skipped")
+            continue
+        drop, add = known[k]
+        subprocess.run(drop, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        r = subprocess.run(add, capture_output=True, text=True)
+        print(f"{k}: " + ("connected; new sessions will have it" if r.returncode == 0 else f"failed: {(r.stderr or r.stdout).strip()[:300]}"))
+        rc |= r.returncode != 0
+    link = os.path.expanduser("~/.local/bin/bbwatch")
+    skills = [(os.path.expanduser(d), n) for d, n in (("~/.claude", "claude"), ("~/.agents", "agents")) if os.path.isdir(os.path.expanduser(d))]
+    for src, dst in [(os.path.join(HERE, "bbwatch"), link)] + [(os.path.join(HERE, "skill"), os.path.join(d, "skills", "bbwatch")) for d, _ in skills]:
+        if os.path.realpath(dst) == os.path.realpath(src):
+            continue
+        if os.path.lexists(dst):
+            print(f"left alone: {dst} already exists")
+            continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        os.symlink(src, dst)
+        print(f"linked {dst}")
+    return int(rc)
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    if argv[0] == "setup":
+        return setup(argv[1:])
+    if argv[0] == "mcp":
+        import mcp_server
+        return mcp_server.main()
+    t = next((t for t in agent.ALL if argv[0] in (t["cli"], t["name"])), None)
+    if not t:
+        print(f"unknown command: {argv[0]}. Commands: {', '.join(x['cli'] for x in agent.ALL)}, setup, mcp", file=sys.stderr)
+        return 2
+    p = parser(t)
+    args = vars(p.parse_args(argv[1:]))
+    as_json, main_arg = args.pop("json"), t["main"]
+    if main_arg:
+        v = args.pop(main_arg, None)
+        if main_arg == "targets":
+            v = (sys.stdin.read().split() if v == ["-"] else v)
+        else:
+            v = " ".join(v or []) or args.pop(f"{main_arg}_opt", None)
+        args.pop(f"{main_arg}_opt", None)
+        if v:
+            args[main_arg] = v
+        elif main_arg in t["inputSchema"].get("required", ()):
+            p.error(f"{main_arg} is required")
+    if t["name"] == "get_scope":
+        args.setdefault("limit", 10 ** 7)   # a pipe wants everything
+    if t["name"] == "my_recon" and not agent._recon_creds():
+        print("no recon configured: set MASRECON_QUEUE and MASRECON_VIEW_TOKEN", file=sys.stderr)
+        return 1
+    try:
+        out = agent.call(t["name"], args)
+    except (TypeError, ValueError) as e:
+        print(f"bbwatch: {e}", file=sys.stderr)
+        return 2
+    except Exception as e:
+        print(f"bbwatch: {type(e).__name__}: {e}", file=sys.stderr)
+        return 1
+    if out.get("error"):
+        print(json.dumps(out, ensure_ascii=False, indent=1) if as_json else agent.render(t["name"], out), file=sys.stdout if as_json else sys.stderr)
+        return 1
+    if t["name"] == "get_scope" and not as_json:
+        lines = [x["target"] for x in out["results"]]
+        print("\n".join(lines)) if lines else print("no target matches", file=sys.stderr)
+        return 0 if lines else 1
+    print(json.dumps(out, ensure_ascii=False, indent=1) if as_json else agent.render(t["name"], out))
+    if t["name"] == "check_scope":
+        return 0 if all(r["verdict"] == "in_scope" for r in out["results"]) else 1
+    return 0 if out.get("results") != [] else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except BrokenPipeError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+        sys.exit(0)
+    except KeyboardInterrupt:
+        sys.exit(130)

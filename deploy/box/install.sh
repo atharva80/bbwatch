@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install or update bbwatch on a Linux box (instabox, any VPS) as two systemd services:
+# Install or update bbwatch on a Linux box (any VPS) as two systemd services:
 #   bbwatch      the watcher (python3 watch.py --loop), restarted if it ever exits
 #   bbwatch-web  the dashboard + its data + /healthz on $PORT (default 3000)
 # Settings live in ~/bbwatch.env (outside the repo), written once with safe defaults: DRY_RUN=1
@@ -41,8 +41,8 @@ ENV
 fi
 
 # Prefer IPv4 for outgoing connections. Cloud boxes often share one IPv6 address across many tenants,
-# and ntfy.sh's anonymous quota is per address: on instabox the shared IPv6 one was exhausted daily (429)
-# while IPv4 had room.
+# and ntfy.sh's anonymous quota is per address: a shared IPv6 one can be exhausted daily (429)
+# while IPv4 has room.
 grep -qs '^precedence ::ffff:0:0/96  100' /etc/gai.conf ||
   echo 'precedence ::ffff:0:0/96  100' | sudo tee -a /etc/gai.conf >/dev/null
 

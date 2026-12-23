@@ -1,7 +1,7 @@
 """Merge worker artifacts into the local DB exactly once.
 
 Sources:
-  * a local directory of *.ndjson.gz (Instabox rsync, serve.py store)
+  * a local directory of *.ndjson.gz (rsync, serve.py store)
   * a queue (serve.py or the Cloudflare Worker): GET /artifacts lists keys
     with presigned download URLs (R2), fetched over plain HTTPS
 

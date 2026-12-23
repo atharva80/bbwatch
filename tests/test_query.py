@@ -45,7 +45,7 @@ check(r["result"]["protocolVersion"] == "2025-03-26", "MCP negotiates a supporte
 check(mcp_server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}, d) is None, "notifications get no reply")
 r = mcp_server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
                        "params": {"name": "search_programs", "arguments": {"platform": ["hackenproof"], "limit": 2}}}, d)
-check(r["result"]["structuredContent"]["total"] == 3 and not r["result"]["isError"], "tools/call returns structured content")
+check(r["result"]["content"][0]["text"].startswith("3 total") and not r["result"]["isError"], "tools/call returns compact text")
 r = mcp_server.handle({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_program", "arguments": {"bad": 1}}}, d)
 check(r["result"]["isError"], "bad arguments are a tool error, not a crash")
 check(mcp_server.handle({"jsonrpc": "2.0", "id": 4, "method": "nope"}, d)["error"]["code"] == -32601, "unknown method -> -32601")

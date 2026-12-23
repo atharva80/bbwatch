@@ -13,6 +13,7 @@ import glob
 import hashlib
 import json
 import os
+import re
 import urllib.parse
 from datetime import datetime, timezone
 
@@ -104,7 +105,7 @@ def normalize(pattern):
         except ValueError:
             return None, None
     else:
-        p = p.split("/", 1)[0]
+        p = p.split("/", 1)[0].strip()
     if p.startswith("*."):
         root = p[2:].split(":", 1)[0].strip(".")
         return ("root", root) if "." in root and "*" not in root else (None, None)
@@ -112,6 +113,97 @@ def normalize(pattern):
         return None, None
     host = p.split(":", 1)[0].strip(".") if p.count(":") <= 1 else p
     return ("host", host) if host else (None, None)
+
+
+# bbwatch scope row categories that name network targets; "other" and
+# "network" rows are free text, used only when they are nothing but hosts
+WEB_CATS = ("web", "wildcard", "ip", "api", "url")
+TEXT_CATS = ("other", "network")
+# an in-scope URL *path* on one of these does not put the shared host in scope
+SHARED_HOSTS = frozenset((
+    "github.com", "gist.github.com", "gitlab.com", "bitbucket.org", "apps.apple.com",
+    "itunes.apple.com", "play.google.com", "chrome.google.com", "chromewebstore.google.com",
+    "addons.mozilla.org", "marketplace.atlassian.com", "marketplace.visualstudio.com",
+    "microsoftedge.microsoft.com", "apps.microsoft.com", "www.microsoft.com",
+    "www.npmjs.com", "npmjs.com", "pypi.org", "hub.docker.com", "docs.google.com",
+    "drive.google.com", "bugcrowd.com", "hackerone.com", "etherscan.io", "wordpress.org",
+    "www.postman.com", "t.me", "www.youtube.com", "www.facebook.com", "www.linkedin.com"))
+_HOST_RE = re.compile(r"^(?=.{4,253}$)(?:[a-z0-9_](?:[a-z0-9_-]*[a-z0-9_])?\.)+"
+                      r"(?:[a-z][a-z0-9-]*[a-z0-9])$")
+_IP_RE = re.compile(r"^(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f:]*:[0-9a-f:]+)$")
+_TOKEN_RE = re.compile(r"(?:https?://)?(?:[a-z0-9*_-]*\*[a-z0-9*_-]*\.|[a-z0-9_-]+\.)+"
+                       r"(?:\*|[a-z][a-z0-9-]*[a-z0-9])(?::\d+)?(?:/[^\s,|;]*)?")
+_APP_ID_RE = re.compile(r"^(?:\*\.)?(?:com|net|org|io|app|co|de|be|eu|fr|uk)\.[a-z0-9_-]+\.")
+
+
+def _one(token):
+    """One token -> "host" | "*.root" | a glob ("api-*.x.com") | None."""
+    kind, value = normalize(token)
+    if kind and (_HOST_RE.match(value) or _IP_RE.match(value)):
+        return ("*." if kind == "root" else "") + value
+    t = token.split("://", 1)[-1].split("/", 1)[0].split(":", 1)[0].strip(" .")
+    if "*" in t and "." in t and re.fullmatch(r"[a-z0-9*._-]+", t) and \
+            re.search(r"[a-z0-9]{2}", t):
+        return t
+    return None
+
+
+def row_patterns(row):
+    """Host patterns named by a bbwatch scope row [target, category, type,
+    in_scope, ...]. Out-of-scope rows are read generously (lists, prose that
+    names hosts, globs): missing one means scanning what a program excluded.
+    In-scope rows only count when they are plainly hosts, never globs."""
+    if len(row) < 4 or row[1] not in WEB_CATS + TEXT_CATS:
+        return []
+    text, deny = (row[0] or "").strip().lower(), not row[3]
+    # "[*.]x.com", "(yoursubdomain).x.com", "<tenant>.x.com" all mean *.x.com
+    text = re.sub(r"\[\*\.\]", "*.", text)
+    text = re.sub(r"(?:\([a-z0-9 _-]+\)|<[a-z0-9 _-]+>|\{[a-z0-9 _-]+\})\.", "*.", text)
+    whole = None if re.search(r"[\s,|;]", text) else _one(text)
+    if whole:
+        toks = [text]
+    else:
+        toks = [m.group(0) for m in _TOKEN_RE.finditer(text)]
+        rest = _TOKEN_RE.sub(" ", text)
+        listing = not re.search(r"[a-z0-9]", re.sub(r"\b(?:and|or|oos)\b", " ", rest))
+        if not listing and not (deny and row[1] in WEB_CATS):
+            return []
+    out = []
+    for tok in toks:
+        p = _one(tok)
+        if not p:
+            continue
+        if not deny:
+            path = tok.split("://", 1)[-1].partition("/")[2].strip("/*")
+            if "*" in p.removeprefix("*.") or (path and p in SHARED_HOSTS):
+                continue
+        if row[1] in TEXT_CATS and _APP_ID_RE.match(p):
+            continue                      # an app id, not a host
+        if p not in out:
+            out.append(p)
+    return out
+
+
+def _glob_re(pattern):
+    return re.compile("".join(".*" if c == "*" else re.escape(c) for c in pattern) + r"\Z")
+
+
+def load_state_scope(scope_dir):
+    """bbwatch scope-*.json -> (allow, deny, programs): sets of
+    (program, pattern), and every program id the files describe."""
+    allow, deny, programs = set(), set(), set()
+    for path in sorted(glob.glob(os.path.join(scope_dir or "", "scope-*.json"))):
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        for pid, entry in (data.get("programs") or {}).items():
+            programs.add(pid)
+            for row in entry.get("a") or []:
+                for p in row_patterns(row):
+                    (allow if row[3] else deny).add((pid, p))
+    return allow, deny, programs
 
 
 def asset_kind(asset, kind=None):
@@ -130,10 +222,16 @@ class ScopeIndex:
     def __init__(self):
         self.allow_hosts, self.allow_roots = {}, {}
         self.deny_hosts, self.deny_roots = {}, {}
+        self.deny_globs = {}              # program -> {pattern: regex}
         self._entries = {}
 
     def add(self, program, pattern, in_scope=True):
         kind, value = normalize(pattern)
+        if not in_scope and program and not kind and "*" in (pattern or ""):
+            p = pattern.strip().lower()
+            self.deny_globs.setdefault(program, {})[p] = _glob_re(p)
+            self._entries.setdefault(program, set()).add((p, 0))
+            return
         if not kind or not program:
             return
         if in_scope:
@@ -166,6 +264,7 @@ class ScopeIndex:
             args += list(sources)
         if where:
             sql += " WHERE " + " AND ".join(where)
+        dropped = []
         for r in store.q(sql, args):
             pid = r["program_id"]
             if not pid or (programs and pid not in programs):
@@ -179,10 +278,24 @@ class ScopeIndex:
                 pattern = "*." + (r["host"] or asset[2:])
             else:
                 pattern = r["host"] or asset
-            if r["oos"]:
+            if r["oos"] and r["kind"] != "exclude" and pattern.startswith("*."):
+                dropped.append((pid, pattern))
+            elif r["oos"]:
                 idx.add(pid, pattern, in_scope=False)
             elif r["in_scope"]:
                 idx.add(pid, pattern, in_scope=True)
+        # a withdrawn wildcard denies its subtree, unless the program still
+        # lists something in it (then only what is listed is in scope)
+        kept = {}
+        for pid, items in idx._entries.items():
+            for p, ok in items:
+                if ok:
+                    labels = p.removeprefix("*.").split(".")
+                    kept.setdefault(pid, set()).update(
+                        ".".join(labels[i:]) for i in range(len(labels) - 1))
+        for pid, pattern in dropped:
+            if pattern[2:] not in kept.get(pid, ()):
+                idx.add(pid, pattern, in_scope=False)
         return idx
 
     @classmethod
@@ -205,20 +318,11 @@ class ScopeIndex:
         if bounty_only:
             keep = bounty_program_ids(
                 catalog_path=os.path.join(directory, "catalog.json")) or set()
-        for path in sorted(glob.glob(os.path.join(directory, "scope-*.json"))):
-            try:
-                with open(path, "r", encoding="utf-8") as fh:
-                    data = json.load(fh)
-            except (OSError, ValueError):
-                continue
-            for pid, entry in (data.get("programs") or {}).items():
-                if keep is not None and pid not in keep:
-                    continue
-                for row in entry.get("a") or []:
-                    if len(row) < 4 or row[1] not in ("web", "wildcard", "ip",
-                                                      "api", "url"):
-                        continue
-                    idx.add(pid, row[0], in_scope=bool(row[3]))
+        allow, deny, _ = load_state_scope(directory)
+        for rows, ok in ((allow, True), (deny, False)):
+            for pid, pattern in rows:
+                if keep is None or pid in keep:
+                    idx.add(pid, pattern, in_scope=ok)
         return idx
 
     # -- queries -----------------------------------------------------------
@@ -237,7 +341,13 @@ class ScopeIndex:
     def programs_for(self, host):
         host = (host or "").lower().strip(".")
         allow = self._lookup(host, self.allow_hosts, self.allow_roots, True)
-        return allow - self.denied(host) if allow else allow
+        if not allow:
+            return allow
+        allow = allow - self.denied(host)
+        if self.deny_globs:
+            allow = {p for p in allow if not any(
+                rx.match(host) for rx in self.deny_globs.get(p, {}).values())}
+        return allow
 
     def allowed(self, program, host):
         return program in self.programs_for(host)
@@ -271,7 +381,7 @@ class ScopeIndex:
         return sorted(self._entries)
 
     def has_denies(self):
-        return bool(self.deny_hosts or self.deny_roots)
+        return bool(self.deny_hosts or self.deny_roots or self.deny_globs)
 
 
 # ---------------------------------------------------------------------------
@@ -285,26 +395,6 @@ def _current(store):
             "SELECT platform, program_id, asset, kind FROM assets "
             "WHERE source='bbwatch' AND in_scope=1 AND COALESCE(out_of_scope,0)=0")
     }
-
-
-def _load_exclusions(scope_dir):
-    """(platform, pid, pattern) rows with in_scope=0 from scope-*.json."""
-    out = set()
-    for path in sorted(glob.glob(os.path.join(scope_dir or "", "scope-*.json"))):
-        try:
-            with open(path, "r", encoding="utf-8") as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
-            continue
-        for pid, entry in (data.get("programs") or {}).items():
-            plat = pid.split(":", 1)[0]
-            for row in entry.get("a") or []:
-                if len(row) >= 4 and not row[3] and row[1] in (
-                        "web", "wildcard", "ip", "api", "url"):
-                    kind, value = normalize(row[0])
-                    if kind:
-                        out.add((plat, pid, ("*." if kind == "root" else "") + value))
-    return out
 
 
 def sync(store, catalog_path, targets_path, wildcards_path, scope_dir=None,
@@ -344,6 +434,29 @@ def sync(store, catalog_path, targets_path, wildcards_path, scope_dir=None,
         counts["programs"] += 1
         if status == "open" and bounty:
             counts["open_bounty"] += 1
+    store.commit()
+
+    # bbwatch's own scope files are the source; the extracted .tsv lists (no
+    # out-of-scope rows, app ids mixed in) are only a fallback without them
+    allow, deny, described = load_state_scope(scope_dir)
+    if described:
+        targets_path = wildcards_path = os.devnull
+    for pid, pattern in sorted(allow):
+        p = progs.get(pid)
+        if not p:
+            continue
+        plat, wild = pid.split(":", 1)[0], pattern.startswith("*.")
+        host = pattern[2:] if wild else pattern
+        kind = "wildcard" if wild else "ip" if _IP_RE.match(host) else "web"
+        if wild:
+            store.add_wildcard(pattern, host, "bbwatch", 1)
+            counts["wildcards"] += 1
+        store.add_asset(plat, pid, p.get("n"), pattern, kind, host, None, 1,
+                        p.get("b") == 1, "bbwatch")
+        after[(plat, pid, pattern)] = before.get((plat, pid, pattern), kind)
+        counts["assets"] += 1
+        if counts["assets"] % 5000 == 0:
+            store.commit()
     store.commit()
 
     with open(targets_path, "r", encoding="utf-8", errors="replace") as fh:
@@ -401,8 +514,16 @@ def sync(store, catalog_path, targets_path, wildcards_path, scope_dir=None,
         return {"program": pid, "platform": plat, "asset": asset,
                 "kind": asset_kind(asset, kind)}
 
-    added_keys = [k for k in after if k not in before]
-    removed_keys = [k for k in before if k not in after]
+    # the old lists stored a host shared by several platforms once, under a
+    # joined label ("bugcrowd,h1"): same grant, new key. Drop the old row; it
+    # is neither an addition nor a removal (a removal would deny the host).
+    now_has = {k[1:] for k in after}
+    had_pairs = {k[1:] for k in before}
+    relabelled = [k for k in before if k not in after and k[1:] in now_has]
+    store.x("DELETE FROM assets WHERE platform=? AND program_id=? AND asset=? "
+            "AND source='bbwatch'", relabelled)
+    added_keys = [k for k in after if k not in before and k[1:] not in had_pairs]
+    removed_keys = [k for k in before if k not in after and k[1:] not in now_has]
     changed = [dict(item(k, after[k]), old_kind=before[k])
                for k in after if k in before and before[k] != after[k]]
     guard = None
@@ -415,7 +536,13 @@ def sync(store, catalog_path, targets_path, wildcards_path, scope_dir=None,
 
     # re-added assets lose their out_of_scope mark
     store.x("UPDATE assets SET out_of_scope=0 WHERE platform=? AND "
-            "program_id=? AND asset=? AND out_of_scope=1", added_keys)
+            "program_id=? AND asset=? AND out_of_scope=1",
+            [k for k in after if k not in before])
+    # an asset another importer saw first keeps that importer's label; the
+    # distributed scope is selected by label, so bbwatch takes ownership
+    store.x("UPDATE assets SET source='bbwatch', in_scope=1 WHERE platform=? AND "
+            "program_id=? AND asset=? AND source<>'bbwatch'",
+            [k for k in after if k not in before])
     if not guard:
         store.x("UPDATE assets SET out_of_scope=1 WHERE platform=? AND "
                 "program_id=? AND asset=?", removed_keys)
@@ -429,16 +556,26 @@ def sync(store, catalog_path, targets_path, wildcards_path, scope_dir=None,
                     store.q("UPDATE wildcards SET in_scope=0 WHERE pattern=?",
                             (asset,))
 
-    excluded = 0
-    if scope_dir:
-        for plat, pid, pattern in _load_exclusions(scope_dir):
-            p = progs.get(pid, {})
-            kind, value = normalize(pattern)
-            store.add_asset(plat, pid, p.get("n"), "oos:" + pattern, "exclude",
-                            value, None, 0, 0, "bbwatch:oos")
-            store.q("UPDATE assets SET out_of_scope=1 WHERE platform=? AND "
-                    "program_id=? AND asset=?", (plat, pid, "oos:" + pattern))
-            excluded += 1
+    # exclusions: mirror bbwatch's out-of-scope rows (deny wins everywhere)
+    denied, undenied = [], []
+    if described:
+        had = {(r[0], r[1], r[2][4:]) for r in store.q(
+            "SELECT platform, program_id, asset FROM assets WHERE source='bbwatch:oos'")}
+        want = {(pid.split(":", 1)[0], pid, pat) for pid, pat in deny if pid in progs}
+        for plat, pid, pattern in sorted(want - had):
+            store.add_asset(plat, pid, progs[pid].get("n"), "oos:" + pattern, "exclude",
+                            normalize(pattern)[1], None, 0, 0, "bbwatch:oos")
+        store.x("UPDATE assets SET out_of_scope=1 WHERE platform=? AND program_id=? "
+                "AND asset=?", [(a, b, "oos:" + c) for a, b, c in want - had])
+        # lifted only for programs these files describe (never on a partial pull)
+        gone = {k for k in had - want if k[1] in described}
+        store.x("DELETE FROM assets WHERE source='bbwatch:oos' AND platform=? AND "
+                "program_id=? AND asset=?", [(a, b, "oos:" + c) for a, b, c in gone])
+        # the queue's table holds hosts and *.roots; globs are enforced by the
+        # feed and by every worker with a local scope
+        denied = [k for k in sorted(want - had) if normalize(k[2])[0]]
+        undenied = [k for k in sorted(gone) if k not in after and normalize(k[2])[0]]
+        counts["excluded"] = len(want)
     store.commit()
 
     new_programs = sorted({k[1] for k in added_keys} - known)
@@ -448,7 +585,9 @@ def sync(store, catalog_path, targets_path, wildcards_path, scope_dir=None,
         "removed": [] if guard else [item(k, before[k]) for k in removed_keys],
         "changed": changed,
         "new_programs": new_programs,
-        "excluded": excluded,
+        "denied": [dict(item(k, None), in_scope=0) for k in denied],
+        "undenied": [item(k, None) for k in undenied],
+        "excluded": counts.get("excluded", 0),
         "guard": guard,
         "pending_removals": len(removed_keys) if guard else 0,
     }
@@ -470,8 +609,10 @@ def sync(store, catalog_path, targets_path, wildcards_path, scope_dir=None,
 def delta_by_program(delta):
     """{program: {"added": [...], "removed": [...]}} for publishing."""
     out = {}
-    for key in ("added", "removed"):
-        for a in delta.get(key, []):
+    # denies after allows: the queue keeps one row per pattern, last one wins
+    for src, key in (("added", "added"), ("denied", "added"),
+                     ("removed", "removed"), ("undenied", "removed")):
+        for a in delta.get(src, []):
             row = {"asset": a["asset"], "kind": a["kind"]}
             if "in_scope" in a:
                 row["in_scope"] = a["in_scope"]
@@ -539,7 +680,7 @@ def full_scope(store, programs=None, sources=DIST_SOURCES,
         if asset.startswith("oos:"):
             asset = asset[4:]
         if r["oos"] or not r["in_scope"]:
-            if r["kind"] != "exclude":
+            if r["kind"] != "exclude" or not normalize(asset)[0]:
                 continue
             added.append({"program": r["program_id"], "platform": r["platform"],
                           "asset": asset, "kind": asset_kind(asset),
@@ -547,4 +688,5 @@ def full_scope(store, programs=None, sources=DIST_SOURCES,
             continue
         added.append({"program": r["program_id"], "platform": r["platform"],
                       "asset": asset, "kind": asset_kind(asset, r["kind"])})
+    added.sort(key=lambda a: a.get("in_scope", 1), reverse=True)   # denies last
     return {"added": added, "removed": [], "new_programs": []}

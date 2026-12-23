@@ -29,7 +29,7 @@ from .units import program_boost
 MAX_HOSTS = 300          # live hosts listed per program file
 MAX_LEADS = 200
 MAX_WILDCARDS = 300
-SERVICES = ("massrecon-coord", "massrecon-worker", "massrecon-ingest",
+SERVICES = ("massrecon-coord", "massrecon-feed", "massrecon-worker", "massrecon-ingest",
             "massrecon-replica", "massrecon-backup.timer")
 
 
