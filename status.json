@@ -1,0 +1,103 @@
+{
+  "updated": "2027-01-02T15:27:40Z",
+  "sources": {
+    "bugbase": {
+      "programs": 32,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798903042
+    },
+    "bugcrowd": {
+      "programs": 296,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798903536
+    },
+    "bugrap": {
+      "programs": 51,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798902915
+    },
+    "cantina": {
+      "programs": 223,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798902046
+    },
+    "code4rena": {
+      "programs": 475,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798902667
+    },
+    "codehawks": {
+      "programs": 104,
+      "fails": 13580,
+      "error": "HTTPError: HTTP Error 429: Too Many Requests",
+      "ok_at": 1794823297
+    },
+    "h1": {
+      "programs": 752,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798902170
+    },
+    "hackenproof": {
+      "programs": 442,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798902420
+    },
+    "huntr": {
+      "programs": 5,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798901923
+    },
+    "immunefi": {
+      "programs": 239,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798901672
+    },
+    "intigriti": {
+      "programs": 202,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798901799
+    },
+    "issuehunt": {
+      "programs": 26,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798902791
+    },
+    "mirror": {
+      "programs": 0,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798903289
+    },
+    "sherlock": {
+      "programs": 342,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798902544
+    },
+    "standoff": {
+      "programs": 234,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798903165
+    },
+    "ywh": {
+      "programs": 45,
+      "fails": 0,
+      "error": null,
+      "ok_at": 1798902293
+    }
+  },
+  "outbox": 1,
+  "outbox_since": 1798891284
+}
